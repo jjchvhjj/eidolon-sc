@@ -178,7 +178,15 @@ class ImageGenerator:
         return await _openai_picture(self._client, res)
 
     def _auth(self) -> dict[str, str]:
-        return {"Authorization": f"Bearer {self.settings.api_key}"}
+        return {
+            "Authorization": f"Bearer {self.settings.api_key}",
+            # Some NovelAI relays sit behind Cloudflare and reject non-browser user agents
+            # (error 1010); send one a browser would.
+            "User-Agent": (
+                "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 "
+                "(KHTML, like Gecko) Chrome/120.0 Safari/537.36"
+            ),
+        }
 
 
 def openai_request(model: str, prompt: ImagePrompt) -> dict:
