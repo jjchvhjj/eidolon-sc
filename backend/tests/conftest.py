@@ -1,5 +1,6 @@
 import asyncio
 import json
+import re
 from collections.abc import AsyncIterator, Callable, Coroutine
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import asynccontextmanager
@@ -23,6 +24,8 @@ from eidolon.config import LLMSettings, Settings
 from eidolon.data_access import Database
 from eidolon.gift_catalog import GIFTS_FILE
 from eidolon.identity import Identity
+from eidolon.job_list import JOBS_FILE
+from eidolon.place_pool import PLACES_FILE
 from eidolon.sessions import SESSION_COOKIE
 from eidolon.store import Store
 from tests.browser import Browser, open_browser
@@ -127,6 +130,8 @@ AVATAR = b"\x89PNG\r\n\x1a\n fake avatar"
 SCSP_AVATAR = b"\xff\xd8\xff fake SCSP avatar"
 BACKGROUND = b"\xff\xd8\xff fake background"
 REPO_GIFTS = Path(__file__).parents[2] / "characters" / GIFTS_FILE
+REPO_JOBS = Path(__file__).parents[2] / "characters" / JOBS_FILE
+REPO_PLACES = Path(__file__).parents[2] / "characters" / PLACES_FILE
 
 
 class CharacterConfig:
@@ -159,6 +164,10 @@ class CharacterConfig:
         other_names: tuple[str, str, str] | None = None,
         liked_gifts: tuple[str, ...] | None = ("cake",),
         photo: tuple[str, str] | None = None,
+        birthday: str | None = "07-07",
+        age: int | str | None = 20,
+        place_likes: tuple[str, ...] | None = None,
+        short_name: str | None = None,
     ) -> "CharacterConfig":
         """`greeting` is her greeting in Japanese, delivery cues and all, and its subtitle;
         `call_opener` her call opener, likewise; `other_names` her `name_zh`, `name_kana`
@@ -177,6 +186,10 @@ class CharacterConfig:
             entry += f'scsp_avatar = "avatars-scsp/{id}.jpg"\n'
         if color is not None:
             entry += f'color = "{color}"\n'
+        if birthday is not None:
+            entry += f'birthday = "{birthday}"\n'
+        if age is not None:
+            entry += f"age = {age}\n"
         if background is not None:
             self.write(f"backgrounds/{id}.jpg", background)
             entry += f'background = "backgrounds/{id}.jpg"\n'
@@ -202,6 +215,10 @@ class CharacterConfig:
                 entry += f"{field} = {json.dumps(value, ensure_ascii=False)}\n"
         if liked_gifts is not None:
             entry += f"liked_gifts = {json.dumps(list(liked_gifts))}\n"
+        if place_likes is not None:
+            entry += f"place_likes = {json.dumps(list(place_likes))}\n"
+        if short_name is not None:
+            entry += f"short_name = {json.dumps(short_name, ensure_ascii=False)}\n"
         if photo is not None:
             entry += f"photo_tag = {json.dumps(photo[0])}\n"
             entry += f"photo_appearance = {json.dumps(photo[1])}\n"
@@ -210,6 +227,12 @@ class CharacterConfig:
         self.path.write_text("\n".join(self._entries), encoding="utf-8")
         if not (gifts := self.directory / GIFTS_FILE).exists():
             gifts.write_bytes(REPO_GIFTS.read_bytes())
+        if not (jobs := self.directory / JOBS_FILE).exists():
+            jobs.write_bytes(REPO_JOBS.read_bytes())
+        if not (places := self.directory / PLACES_FILE).exists():
+            repository = REPO_PLACES.read_text(encoding="utf-8")
+            anyones = re.sub(r"^idols = \[[^]]*\]\n", "", repository, flags=re.M)
+            places.write_text(anyones, encoding="utf-8")
         return self
 
     def write(self, relative: str, content: str | bytes) -> None:

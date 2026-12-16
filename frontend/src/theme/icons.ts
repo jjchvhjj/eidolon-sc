@@ -74,6 +74,12 @@ export { Keyboard as TypingIcon } from "lucide-react";
 
 // 导航栏（电脑）和 dock（手机）的三项。
 export { Gift as GiftIcon, MessageCircle as ConversationsIcon, Settings as SettingsIcon } from "lucide-react";
+// 朋友圈（GLOSSARY.md「朋友圈」）：导航栏和朋友圈页。
+export { Aperture as MomentsIcon } from "lucide-react";
+// 朋友圈页一条动态下面那一块里，赞的人那一行打头的心形；也是行尾「⋯」弹出的「赞」。
+export { Heart as LikesIcon } from "lucide-react";
+// 朋友圈页行尾「⋯」弹出的「评论」。
+export { MessageCircle as CommentIcon } from "lucide-react";
 
 // 礼物页：抽奖台的「抽一次」和抽到稀有礼物时插画角上的闪光；我的礼物的四个类别筛选；
 // 重置卡确认框里「现在的档位 → 信任」的箭头。

@@ -30,6 +30,7 @@ export type ItemName =
   | "limits"
   | "affinity"
   | "reach_outs"
+  | "moments"
   | "qweather"
   | "proxy"
   | "service_status";
@@ -87,7 +88,7 @@ export const TAB_ITEMS: Record<ConfigTab, ItemName[]> = {
   weather: ["qweather"],
   network: ["proxy"],
   status: ["service_status"],
-  limits: ["limits", "affinity", "reach_outs"],
+  limits: ["limits", "affinity", "reach_outs", "moments"],
   sponsor: [],
   prices: [],
   read_only: [],
@@ -192,6 +193,9 @@ export const CUSTOM_MODEL = "custom";
 export function modelChoice(options: readonly string[], model: string): string {
   return options.includes(model) ? model : CUSTOM_MODEL;
 }
+
+/** Where a moment's place links to on the map (GLOSSARY.md「地点」): OpenStreetMap, Google Maps or Amap. */
+export const MAP_SITES = ["osm", "google", "amap"] as const;
 
 /** How many of the latest minutes the service status may go by, as the backend takes them. */
 export const STATUS_WINDOWS = ["10", "30", "60"] as const;
@@ -333,6 +337,18 @@ export const ITEM_SPECS: Record<ItemName, ItemSpec> = {
     form: [
       { name: "enabled", kind: "switch" },
       { name: "per_day", kind: "positive" },
+    ],
+    tried: false,
+  },
+  // 朋友圈（GLOSSARY.md「朋友圈」）：总开关，每位用户每天合计最多几条，地名点开跳哪家地图，每位用户每天她最多回几条评论。不试调。
+  moments: {
+    rows: ["enabled", "per_day", "map", "replies_per_day"],
+    secrets: [],
+    form: [
+      { name: "enabled", kind: "switch" },
+      { name: "per_day", kind: "positive" },
+      { name: "map", kind: "select", options: MAP_SITES },
+      { name: "replies_per_day", kind: "positive" },
     ],
     tried: false,
   },

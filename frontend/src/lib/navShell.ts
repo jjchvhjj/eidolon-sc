@@ -1,6 +1,6 @@
 // Where the navigation shell's rules send the call (.scratch/app-navigation spec「外壳持有的东西」
-// 「通话条」, ADR-0018): the conversations, the gifts page and the settings share one shell, and
-// the call belongs to it, not to her conversation page. Given a URL and whom the call under way
+// 「通话条」, ADR-0018): the conversations, the moments, the gifts page and the settings share one
+// shell, and the call belongs to it, not to her conversation page. Given a URL and whom the call under way
 // is with (or no one), these say whether that URL is in the shell, whether the call bar shows
 // across its top, and whether going there keeps the call, asks first and then hangs up, or just
 // goes. They also say which item of the rail (desktop) and the dock (phone) is current and where
@@ -25,7 +25,7 @@ function conversationOf(path: string): string | null {
   return match ? decodeURIComponent(match[1]) : null;
 }
 
-/** The conversations (list and each character's page), the gifts page and the settings
+/** The conversations (list and each character's page), the moments, the gifts page and the settings
  * (memories among them) are in the shell; the admin console, `/about`, the privacy policy, the
  * terms, sign-in and consent are out of it, and so is anything on another site. */
 export function isInShell(href: string): boolean {
@@ -34,6 +34,7 @@ export function isInShell(href: string): boolean {
   return (
     path === "/conversations" ||
     conversationOf(path) !== null ||
+    path === MOMENTS ||
     path === "/gifts" ||
     path === "/settings" ||
     path.startsWith("/settings/")
@@ -58,14 +59,24 @@ export function departure(href: string, callee: string | null): Departure {
   return other !== null && other !== callee ? "ask" : "keep";
 }
 
+/** The moments (GLOSSARY.md「朋友圈」): a first level of its own, with no second. */
+const MOMENTS = "/moments";
+
 /** The items of the rail and the dock, top to bottom (left to right on the dock). */
-export const NAV_ITEMS = ["conversations", "gifts", "settings"] as const;
+export const NAV_ITEMS = ["conversations", "moments", "gifts", "settings"] as const;
 export type NavItem = (typeof NAV_ITEMS)[number];
 
+/** The items drawn for a user: the moments only where the account has them (`Account.moments`; null
+ * while the deployer has them off, or the account is not read yet). */
+export function navItems(moments: boolean | null | undefined): NavItem[] {
+  return NAV_ITEMS.filter((item) => item !== "moments" || moments === true);
+}
+
 /** Each item's first level; her conversation page and a settings category below it are its second.
- * The gifts page has no second level. */
+ * The moments and the gifts pages have no second level. */
 export const FIRST_LEVEL: Record<NavItem, string> = {
   conversations: "/conversations",
+  moments: MOMENTS,
   gifts: "/gifts",
   settings: "/settings",
 };
@@ -74,8 +85,24 @@ export const FIRST_LEVEL: Record<NavItem, string> = {
 export function currentNavItem(href: string): NavItem | null {
   const { path } = pathOf(href);
   if (!isInShell(href)) return null;
+  if (path === MOMENTS) return "moments";
   if (path === "/gifts") return "gifts";
   return path === "/settings" || path.startsWith("/settings/") ? "settings" : "conversations";
+}
+
+/** The dots on the rail and the dock: 「对话」 when a row of the list has a reach-out not yet seen,
+ * 「朋友圈」 when a moment or her reply has shown since the moments were last opened, except on the
+ * moments page itself, 「礼物」 when draw chances have come that are not yet seen. */
+export function navDots(
+  current: NavItem | null,
+  { conversations, rewards, moments }: { conversations: boolean; rewards: boolean; moments: boolean },
+): Record<NavItem, boolean> {
+  return {
+    conversations,
+    moments: moments && current !== "moments",
+    gifts: rewards,
+    settings: false,
+  };
 }
 
 /** Whether the gifts page is before the user at `href`: it is shown, and no call layer covers it

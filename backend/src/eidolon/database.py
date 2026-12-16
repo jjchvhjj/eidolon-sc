@@ -35,6 +35,7 @@ USER_DATA = [
     ("conversations", "user_id = ?"),
     ("producer_profiles", "user_id = ?"),
     ("affinities", "user_id = ?"),
+    ("schedule_placements", "user_id = ?"),
     ("gift_balances", "user_id = ?"),
     ("gift_backpacks", "user_id = ?"),
     ("gift_rewards", "user_id = ?"),
@@ -44,6 +45,15 @@ USER_DATA = [
     ("usage", "user_id = ?"),
     ("user_limits", "user_id = ?"),
     ("reach_outs_off", "user_id = ?"),
+    ("moment_circle", "moment_id IN (SELECT id FROM moments WHERE user_id = ?)"),
+    ("moment_images", "moment_id IN (SELECT id FROM moments WHERE user_id = ?)"),
+    ("moment_likes", "moment_id IN (SELECT id FROM moments WHERE user_id = ?)"),
+    ("moment_comments", "moment_id IN (SELECT id FROM moments WHERE user_id = ?)"),
+    ("moments", "user_id = ?"),
+    ("moment_plans", "user_id = ?"),
+    ("moment_users", "user_id = ?"),
+    ("moments_off", "user_id = ?"),
+    ("cycles_off", "user_id = ?"),
     ("data_package_imports", "user_id = ?"),
     ("sessions", "user_id = ?"),
     ("sign_in_methods", "user_id = ?"),
@@ -89,6 +99,7 @@ NOT_USER_DATA = frozenset(
         "price_catalog_offers", "price_catalog_state", "banned_identities", "announcements",
         "sponsor", "gifts_opened", "reset_card_grants", "backup_runs", "record_rollups",
         "taken_rollups", "call_rollups", "spread_rollups", "achievements_launched",
+        "weekly_jobs",
     }
 )
 """Every other table: the story corpus, the embedded text set, the calls to outside

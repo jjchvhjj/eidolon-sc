@@ -68,6 +68,7 @@ from eidolon.admin_config_api import add_admin_config_routes
 from eidolon.admin_prices_api import add_admin_price_routes
 from eidolon.announcements_api import add_announcement_routes
 from eidolon.gifts_api import add_gift_routes
+from eidolon.moments_api import add_moment_routes
 from eidolon.photos_api import add_photo_routes
 from eidolon.sessions import UserId, session_middleware
 from eidolon.sponsor_api import add_sponsor_routes
@@ -435,6 +436,7 @@ def create_app(backend: Backend) -> FastAPI:
     add_city_routes(app, backend)
     add_gift_routes(app, backend)
     add_photo_routes(app, backend)
+    add_moment_routes(app, backend)
     add_sponsor_routes(app, backend)
     add_data_package_routes(app, backend)
     add_stats_routes(app, backend)

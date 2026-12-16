@@ -7,6 +7,8 @@ import {
   isInShell,
   isTyping,
   navDestination,
+  navDots,
+  navItems,
   showsShellCallBar,
 } from "@/lib/navShell";
 
@@ -19,6 +21,7 @@ describe("在不在导航外壳里", () => {
     "/settings?tab=own-keys",
     "/settings/own-keys",
     "/gifts?to=mano",
+    "/moments",
   ])("%s 在外壳里", (href) => {
     expect(isInShell(href)).toBe(true);
   });
@@ -159,5 +162,23 @@ describe("手机上在打字（dock 藏起来）", () => {
     ["按钮", { tagName: "BUTTON" }],
   ])("%s不算", (_, focused) => {
     expect(isTyping(focused)).toBe(false);
+  });
+});
+
+describe("导航里的朋友圈", () => {
+  it("账号里没有朋友圈（部署者没开或还没读到）时不出现", () => {
+    expect(navItems(null)).toEqual(["conversations", "gifts", "settings"]);
+    expect(navItems(false)).toEqual(["conversations", "gifts", "settings"]);
+  });
+
+  it("账号里有朋友圈时放在对话和礼物之间，当前项按网址算", () => {
+    expect(navItems(true)).toEqual(["conversations", "moments", "gifts", "settings"]);
+    expect(currentNavItem("/moments")).toBe("moments");
+  });
+
+  it("朋友圈有新的时「朋友圈」上有点，在朋友圈页上不出", () => {
+    const dots = navDots("conversations", { conversations: false, rewards: false, moments: true });
+    expect(dots.moments).toBe(true);
+    expect(navDots("moments", { conversations: false, rewards: false, moments: true }).moments).toBe(false);
   });
 });

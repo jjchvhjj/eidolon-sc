@@ -241,6 +241,8 @@ export type Dashboard = {
   affinity: AffinitySection | null;
   /** Her reach-outs (GLOSSARY「搭话」); null where they are off and none were made in the range. */
   reach_outs: ReachOutsSection | null;
+  /** Moments (GLOSSARY「朋友圈」); null where they are off and none were recorded in the range. */
+  moments: MomentsSection | null;
   /** How many times each daily task was done (GLOSSARY「每日任务」); null where affinity is off and
    * none were done in the range. */
   daily_tasks: DailyTasksSection | null;
@@ -266,6 +268,31 @@ export function reachOutTiles(section: ReachOutsSection | null): { id: string; l
       label: words.answered,
       value: section.answered_share === null ? NONE : formatPercent(section.answered_share),
     },
+  ];
+}
+
+/** The dashboard's「朋友圈」section: how many moments were posted and failed, how many of the
+ * producer's comments she replied to and failed to, and, whatever the range, the share of the
+ * moments shown within the last 30 days he likes or has commented on (null of none). */
+export type MomentsSection = {
+  posted: number;
+  posts_failed: number;
+  replied: number;
+  replies_failed: number;
+  liked_or_commented_share: number | null;
+};
+
+/** The section's tiles, as the page shows them; none where it is empty. */
+export function momentTiles(section: MomentsSection | null): { id: string; label: string; value: string }[] {
+  if (section === null) return [];
+  const words = copy.admin.dashboard.moments.tiles;
+  const share = section.liked_or_commented_share;
+  return [
+    { id: "posted", label: words.posted, value: formatCount(section.posted) },
+    { id: "posts_failed", label: words.posts_failed, value: formatCount(section.posts_failed) },
+    { id: "replied", label: words.replied, value: formatCount(section.replied) },
+    { id: "replies_failed", label: words.replies_failed, value: formatCount(section.replies_failed) },
+    { id: "liked_or_commented", label: words.liked_or_commented, value: share === null ? NONE : formatPercent(share) },
   ];
 }
 

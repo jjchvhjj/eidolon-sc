@@ -127,11 +127,13 @@ from eidolon.data_access import Database
 from eidolon.gift_catalog import Gift
 from eidolon.happenings import Happenings, Rewarded
 from eidolon.judge import JudgeError
+from eidolon.her_now import HerNow, KnownNow, Occasion
 from eidolon.her_weather import HerWeather, KnownWeather, weather_lines
 from eidolon.llm import ChatLLM, ChatMessage, Reasoning, Tool, ToolCall, TurnLLMs
 from eidolon.memory import Memories, last_turn_query
 from eidolon.own_keys import OwnKeyFailed
 from eidolon.photos import CANNOT_SEND, NOT_RECEIVED, Eligibility, Photos, photo_turn
+from eidolon.recent_moments import moments_section
 from eidolon.producer import (
     ProducerProfile,
     effective_timezone,
@@ -501,6 +503,20 @@ REACH_OUT_RULES = """# 先开口
 """How she is to reach out (GLOSSARY.md「搭话」), told her last in what changes from turn to turn,
 where what retrieval finds would be."""
 
+_REACH_OUT_RULES_WITH_MOMENTS = REACH_OUT_RULES.replace(
+    "\n", "\n然后是你最近发的朋友圈（比如问他看到没有）；\n", 1
+) if "\n" in REACH_OUT_RULES else REACH_OUT_RULES
+
+
+def _moments_told(
+    known: KnownNow, now: datetime, timezone: str, affinity: Status | None
+) -> list[str]:
+    """The section telling her of her latest moments `known` (`recent_moments`), if any, at
+    `now`, the producer in `timezone`, she as `affinity` has her."""
+    section = moments_section(known.moments, now, timezone, affinity and affinity.tier)
+    return [section] if section else []
+
+
 WANTS_TO_REACH_OUT = "（制作人这会儿没在和你说话。你想先给他发几句。）"
 """Where the user's words would be as she reaches out, after the events since the last turn:
 so every protocol takes the prompt, ending with the user, as narration does."""
@@ -550,6 +566,7 @@ class ConversationEngine:
         photos: Photos | None = None,
         happenings: Happenings | None = None,
         her_weather: HerWeather | None = None,
+        her_now: HerNow | None = None,
     ) -> None:
         """Without `retrieval`, turns carry no story or character facts and find no
         memories. Each turn reads only the conversation's latest turns, as many as
@@ -575,6 +592,7 @@ class ConversationEngine:
         self._photos = photos
         self._happenings = happenings
         self._her_weather = her_weather
+        self._her_now = her_now or HerNow(characters, world, weather=her_weather)
         self._ended_listeners: list[Callable[[str, EndsFor], None]] = []
         self._cooled_listeners: list[Callable[[str, str, datetime], None]] = []
 
@@ -645,6 +663,10 @@ class ConversationEngine:
     ) -> AsyncIterator[TurnEvent]:
         # The database is read and written on threads all through the turn: waiting on it
         # on the event loop would keep everyone's calls on it from going on meanwhile.
+        occasion: Occasion = "typing" if in_call is None else "in_call"
+        known = await self._her_now.read(
+            conversation.user_id, conversation.character_id, device_timezone, occasion
+        )
         read = await self._db.read(
             self._before_turn, conversation, in_call, photo.own, self._affinity_on
         )
@@ -656,11 +678,8 @@ class ConversationEngine:
             read.profile,
         )
         # Fetched as she is retrieved for, and waited on only then.
-        weather = (
-            asyncio.ensure_future(
-                self._her_weather.known(profile.city, self._clock(), read.last_apart)
-            )
-            if self._her_weather is not None else None
+        weather = asyncio.ensure_future(
+            self._her_now.weather(occasion, profile.city, self._clock(), read.last_apart)
         )
         # Said after reading the record, so an event this turn's prompt does not tell of
         # comes before the turn, and is told of with its words from the next turn on.
@@ -692,11 +711,11 @@ class ConversationEngine:
                 await judged_apart if judged_apart is not None
                 else (retrieved.judged, retrieved.photo)
             )
-            known_weather = await weather if weather is not None else None
+            known_weather = await weather
         finally:
             if judged_apart is not None and not judged_apart.done():
                 judged_apart.cancel()
-            if weather is not None and not weather.done():
+            if not weather.done():
                 weather.cancel()
         now = self._clock()
         cools = await self._cools(conversation, judged)
@@ -728,17 +747,15 @@ class ConversationEngine:
             if eligibility is not None else None
         )
         about_photo = CANNOT_SEND if eligibility is None else photo_asked and photo_asked.prompt
-        now_section = now_prompt(
-            profile, now, timezone, "in_call" if in_call is not None else "typing",
-            affinity_lines, last_contact,
-        )
-        if known_weather is not None:
-            now_section = "\n".join([now_section, *weather_lines(known_weather)])
         prompt = self._prompt(
             character, world_prompt, producer_prompt(profile),
             chat_history(messages, turns), narrations(record, self._gift_catalog, timezone),
             [
-                now_section,
+                self._now_section(
+                    known, occasion, now, timezone, profile, last_contact, affinity_lines,
+                    known_weather,
+                ),
+                *_moments_told(known, now, timezone, affinity),
                 *([about_photo] if about_photo else []),
             ],
             [p for p in (retrieved.memories_prompt, retrieved.prompt) if p],
@@ -859,6 +876,9 @@ class ConversationEngine:
         to say something first. Nothing else is retrieved, no tool offered, nothing judged.
         Raises EmptyReply if the model says nothing she could say, and whatever the model
         raises."""
+        known = await self._her_now.read(
+            conversation.user_id, conversation.character_id, None, "apart"
+        )
         read = await self._db.read(self._before_reaching_out, conversation, self._affinity_on)
         character, record, affinity, last_contact, profile = (
             read.character, read.record, read.affinity, read.last_contact, read.profile
@@ -866,10 +886,7 @@ class ConversationEngine:
         messages = [entry for entry in record if isinstance(entry, Message)]
         timezone = effective_timezone(profile, None)
         now = self._clock()
-        known_weather = (
-            await self._her_weather.known(profile.city, now, last_contact)
-            if self._her_weather is not None else None
-        )
+        known_weather = await self._her_now.weather("apart", profile.city, now, last_contact)
         world_prompt = (
             self._world.prompt(character.name, local_date(now, timezone)) if self._world else None
         )
@@ -878,20 +895,22 @@ class ConversationEngine:
         memories = await self._memory.for_reaching_out(
             conversation, timezone, last_turn_query(messages)
         )
+        moments = _moments_told(known, now, timezone, affinity)
         prompt = self._prompt(
             character, world_prompt, producer_prompt(profile),
             chat_history(messages, self._history_turns()), told,
             [
-                "\n".join([
-                    now_prompt(
-                        profile, now, timezone, "apart",
-                        affinity_prompt(affinity.tier, None) if affinity is not None else [],
-                        last_contact,
-                    ),
-                    *(weather_lines(known_weather) if known_weather is not None else []),
-                ]),
+                self._now_section(
+                    known, "apart", now, timezone, profile, last_contact,
+                    affinity_prompt(affinity.tier, None) if affinity is not None else [],
+                    known_weather,
+                ),
+                *moments,
             ],
-            [*([memories] if memories else []), REACH_OUT_RULES],
+            [
+                *([memories] if memories else []),
+                _REACH_OUT_RULES_WITH_MOMENTS if moments else REACH_OUT_RULES,
+            ],
             WANTS_TO_REACH_OUT, voiced_by,
         )
         parser = ReplyParser()
@@ -1099,6 +1118,23 @@ class ConversationEngine:
         if not isinstance(query, str) or not query.strip():
             return "调用参数有误：需要 query（要回顾的事，一句概括）。"
         return await self._retrieval.recall_story(character, query.strip())
+
+    def _now_section(
+        self,
+        known: KnownNow,
+        occasion: Occasion,
+        now: datetime,
+        timezone: str,
+        profile: ProducerProfile,
+        last_contact: datetime | None,
+        affinity_lines: Sequence[str],
+        known_weather: KnownWeather | None = None,
+    ) -> str:
+        """The prompt section of what she knows of now on `occasion` (`HerNow.lines`)."""
+        return "\n".join(self._her_now.lines(
+            known, occasion, now, timezone, profile, last_contact, affinity_lines,
+            known_weather=known_weather,
+        ))
 
     def _prompt(
         self,

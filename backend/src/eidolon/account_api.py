@@ -49,6 +49,7 @@ from eidolon.config import (
 from eidolon.identity import PROVIDER_NAMES, IdentityError
 from eidolon.own_keys import NO_PHOTOS, BroughtKeys, OwnKeyRejected, named_services
 from eidolon.price_catalog import describe_offer, describe_provider, describe_thinking
+from eidolon.moments import MomentsOff
 from eidolon.reach_outs import ReachOutsOff
 from eidolon.store import LastSignInMethod
 from eidolon.throttle import Throttle
@@ -230,6 +231,12 @@ class ReachOutSwitch(BaseModel):
     on: StrictBool
 
 
+class MomentSwitch(BaseModel):
+    """The user's own switch for moments (GLOSSARY.md「朋友圈」)."""
+
+    on: StrictBool
+
+
 class Consent(BaseModel):
     """Agreeing to the privacy policy and terms of use, and saying they are 13 or older."""
 
@@ -359,14 +366,15 @@ def add_account_routes(app: FastAPI, backend: Backend) -> None:
         identities they sign in with, whether they are an admin, who may enter the admin
         console, the exempting keys now (GLOSSARY.md「免限额密钥」), in a fixed order, and
         whether they have their own switch for reach-outs on (GLOSSARY.md「搭话」), None where
-        the deployer has reach-outs off, the version of the sponsor code (GLOSSARY.md
-        「赞赏」) while users are shown it, else None, and whether the deployer has a key for
-        speech synthesis now, which reads her words aloud to those who bring none of their
-        own (GLOSSARY.md「朗读」)."""
+        the deployer has reach-outs off, likewise for moments (GLOSSARY.md「朋友圈」),
+        the version of the sponsor code (GLOSSARY.md「赞赏」) while users are shown it,
+        else None, and whether the deployer has a key for speech synthesis now, which
+        reads her words aloud to those who bring none of their own (GLOSSARY.md「朗读」)."""
         sponsor = await backend.sponsor.state()
         user = await store.get_user(user_id)
         methods = await store.sign_in_methods(user_id)
         reach_outs = await backend.reach_outs.switch_of(user_id)
+        moments = await backend.moments.switch_of(user_id)
         return {
             "id": user_id,
             "name": user.name,
@@ -377,6 +385,7 @@ def add_account_routes(app: FastAPI, backend: Backend) -> None:
             "is_admin": signs_in_as_admin(methods, settings),
             "exempting_keys": [s for s in SERVICES if s in backend.config.exempting_keys],
             "reach_outs": reach_outs,
+            "moments": moments,
             "sponsor_version": sponsor.version,
             "deployer_tts": backend.config.has_service("tts"),
         }
@@ -389,6 +398,15 @@ def add_account_routes(app: FastAPI, backend: Backend) -> None:
             await backend.reach_outs.switch(user_id, body.on)
         except ReachOutsOff:
             raise HTTPException(409, "搭话没有开放") from None
+
+    @app.put("/api/account/moments", status_code=204)
+    async def switch_moments(body: MomentSwitch, user_id: UserId) -> None:
+        """Turn the user's own switch for moments on or off, for all the characters; 409
+        where the deployer has moments off."""
+        try:
+            await backend.moments.switch(user_id, body.on)
+        except MomentsOff:
+            raise HTTPException(409, "朋友圈没有开放") from None
 
     @app.delete("/api/account/sign-in-methods/{provider}", status_code=204)
     async def unlink(provider: str, user_id: UserId) -> None:

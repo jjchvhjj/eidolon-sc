@@ -38,10 +38,13 @@ from eidolon.announcements import Announcements
 from eidolon.backup import Backups
 from eidolon.call import Calls, Speech, SpeechServices
 from eidolon.characters import Character, load_characters
+from eidolon.cycles import Cycles
 from eidolon.gift_catalog import Gift, check_liked_gifts, gifts_path, load_gift_catalog
 from eidolon.gifts import Gifts
 from eidolon.happenings import Happenings
+from eidolon.her_now import HerNow
 from eidolon.hot_words import hot_words
+from eidolon.job_list import jobs_path, load_job_list
 from eidolon.housekeeping import keep_tidy
 from eidolon.loop_lag import watch_the_loop
 from eidolon.randomness import Random, secure_random
@@ -57,6 +60,8 @@ from eidolon.her_weather import HerWeather
 from eidolon.image_generation import GENERATION_TIMEOUT
 from eidolon.live_config import LiveConfig, Reach
 from eidolon.memory import Memories
+from eidolon.moments import Moments
+from eidolon.place_pool import check_job_places, check_place_likes, load_place_pool, places_path
 from eidolon.price_catalog import Catalog
 from eidolon.prices import Prices
 from eidolon.own_keys import LLMService, OwnImageService, OwnKeys, ProviderLLMService
@@ -65,6 +70,7 @@ from eidolon.proxy import ProxyRoutes
 from eidolon.reach_outs import ReachOuts
 from eidolon.read_aloud import ReadAloud
 from eidolon.readings import load_readings, readings_path
+from eidolon.recent_moments import RecentMoments
 from eidolon.rerank import (
     FALLBACK_MODEL,
     KNOWN_THRESHOLDS,
@@ -74,6 +80,7 @@ from eidolon.rerank import (
     thresholds_for,
 )
 from eidolon.retrieval import Retrieval, open_reference_sources
+from eidolon.schedule import Schedules, idols_of
 from eidolon.service_clients import ProviderClients, ServiceClients
 from eidolon.service_status import ServiceStatus, probes
 from eidolon.sponsor import Sponsor
@@ -146,6 +153,14 @@ class Backend:
     """Exports users' data packages, and imports them."""
     reach_outs: ReachOuts
     """Has characters reach out to users once their time comes."""
+    moments: Moments
+    """Has characters post moments to users once their time comes, and shows them."""
+    schedules: Schedules
+    """Each week's jobs and every producer's schedule, where schedules are on."""
+    cycles: Cycles
+    """Where each user's each character's cycle has her, where cycles are on."""
+    her_now: HerNow
+    """What she knows of now, typing, in a call or reaching out."""
     world: World | None = None
     """The world setting; None without its data file."""
     corpus: StoryCorpus | None = None
@@ -154,6 +169,7 @@ class Backend:
     _keeping_fresh: asyncio.Task[None] | None = field(default=None, repr=False)
     _probing: asyncio.Task[None] | None = field(default=None, repr=False)
     _reaching_out: asyncio.Task[None] | None = field(default=None, repr=False)
+    _posting: asyncio.Task[None] | None = field(default=None, repr=False)
     _tidying: asyncio.Task[None] | None = field(default=None, repr=False)
     _watching: asyncio.Task[None] | None = field(default=None, repr=False)
     _loading_stories: asyncio.Task[None] | None = field(default=None, repr=False)
@@ -162,9 +178,10 @@ class Backend:
         """What is done as the server starts, on its event loop: try the overrides of the
         configuration, falling back to `.env` where one fails; keep the price catalogs
         fresh from now on, fetching them in the background, try the services without
-        calls for their status, have characters reach out once their time comes, delete
-        what ages out (`housekeeping`), watch how far behind the loop runs (`loop_lag`),
-        and load the story corpus's vectors to search in the background."""
+        calls for their status, have characters reach out and post moments once their
+        time comes, delete what ages out (`housekeeping`), watch how far behind the loop
+        runs (`loop_lag`), and load the story corpus's vectors to search in the
+        background."""
         asyncio.get_running_loop().set_default_executor(
             ThreadPoolExecutor(THREADS, thread_name_prefix="eidolon")
         )
@@ -172,7 +189,10 @@ class Backend:
         self._keeping_fresh = asyncio.create_task(self.prices.catalog.keep_fresh())
         self._probing = asyncio.create_task(self.service_status.keep_probing())
         self._reaching_out = asyncio.create_task(self.reach_outs.keep_reaching_out())
-        self._tidying = asyncio.create_task(keep_tidy(self.usage.forget_old, self.activity.forget_old))
+        self._posting = asyncio.create_task(self.moments.keep_posting())
+        self._tidying = asyncio.create_task(
+            keep_tidy(self.usage.forget_old, self.activity.forget_old, self.moments.forget_old)
+        )
         self._watching = asyncio.create_task(watch_the_loop(lambda: self.calls.in_progress))
         if self.corpus is not None:
             self._loading_stories = asyncio.create_task(self.corpus.load())
@@ -182,8 +202,8 @@ class Backend:
         tasks = [
             task
             for task in (
-                self._keeping_fresh, self._probing, self._reaching_out, self._tidying,
-                self._watching, self._loading_stories,
+                self._keeping_fresh, self._probing, self._reaching_out, self._posting,
+                self._tidying, self._watching, self._loading_stories,
             )
             if task is not None
         ]
@@ -222,6 +242,10 @@ def build(
     characters = load_characters(settings.characters_path)
     gift_catalog = load_gift_catalog(gifts_path(settings.characters_path))
     check_liked_gifts(characters, gift_catalog)
+    job_list = load_job_list(jobs_path(settings.characters_path))
+    places = load_place_pool(places_path(settings.characters_path), characters)
+    check_job_places(job_list)
+    check_place_likes(characters)
     world = load_world(path := world_path(settings.characters_path))
     if world is None:
         log.info(
@@ -374,12 +398,22 @@ def build(
         random or secure_random,
     )
     happenings = Happenings(database, clock, lambda: config.affinity_on, gifts, activity)
+    cycles = Cycles(database, characters, settings.secret_key, lambda: config.cycles_on)
+    schedules = Schedules(
+        database, clock, lambda: config.schedule_on, idols_of(characters, world), job_list,
+        affinities,
+    )
     weathers = Weathers(clock, weather_transport)
     closers.append(weathers.aclose)
+    her_now = HerNow(
+        characters, world, schedules, cycles, affinities,
+        RecentMoments(database, clock, lambda: config.moments.enabled),
+        HerWeather(weathers, config.qweather),
+    )
     engine = ConversationEngine(
         database, store, characters, gift_catalog, memories, titles, clock, retrieval,
         lambda: config.history_turns, world, affinities, config.affinity_judge(), photos,
-        happenings, HerWeather(weathers, config.qweather),
+        happenings, HerWeather(weathers, config.qweather), her_now,
     )
     own_keys = OwnKeys(
         own_llm_service, config, activity, speech, exempting=lambda: config.exempting_keys,
@@ -399,6 +433,10 @@ def build(
     reach_outs = ReachOuts(
         database, store, engine, characters, config, affinities, activity,
         calls.in_call, clock, random or secure_random,
+    )
+    moments = Moments(
+        database, characters, config, affinities, activity, memories, her_now, clock,
+        random or secure_random, weathers, schedules, photos, world, places,
     )
     config.on_change(gifts.notice)
     return Backend(
@@ -432,6 +470,10 @@ def build(
         service_status=service_status,
         data_packages=DataPackages(database, store, memories, characters, gift_catalog, clock),
         reach_outs=reach_outs,
+        moments=moments,
+        schedules=schedules,
+        cycles=cycles,
+        her_now=her_now,
         world=world,
         corpus=corpus,
         _closers=closers,

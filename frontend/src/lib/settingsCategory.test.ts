@@ -28,16 +28,31 @@ describe("路径和类别互转", () => {
 });
 
 describe("一级列表有哪几类", () => {
-  it("搭话放在通话和外观之间", () => {
-    expect(settingsGroups(false)[1]).toEqual(["call", "reach-outs", "appearance", "own-keys"]);
+  it("搭话和朋友圈放在通话和外观之间", () => {
+    expect(settingsGroups({ reachOuts: false, moments: false })[1]).toEqual([
+      "call",
+      "reach-outs",
+      "moments",
+      "appearance",
+      "own-keys",
+    ]);
   });
 
-  it("账号里没有搭话（部署者没开）时没有这一类，别的照旧", () => {
-    expect(settingsGroups(null)).toEqual([
+  it("账号里没有搭话、朋友圈（部署者没开）时没有这两类，别的照旧", () => {
+    expect(settingsGroups({ reachOuts: null, moments: null })).toEqual([
       ["profile", "memories", "stats"],
       ["call", "appearance", "own-keys"],
       ["sign-in", "data-package"],
       ["about"],
+    ]);
+  });
+
+  it("只开了其中一项时只出现那一项", () => {
+    expect(settingsGroups({ reachOuts: null, moments: true })[1]).toEqual([
+      "call",
+      "moments",
+      "appearance",
+      "own-keys",
     ]);
   });
 });
@@ -81,6 +96,7 @@ describe("一级列表上的摘要", () => {
     call: null,
     appearance: null,
     reachOuts: null,
+    moments: null,
     ownServices: null,
     signInMethods: null,
   };
@@ -127,6 +143,11 @@ describe("一级列表上的摘要", () => {
   it("搭话是开／关", () => {
     expect(settingsSummaries({ ...loading, reachOuts: true })["reach-outs"]).toBe("开");
     expect(settingsSummaries({ ...loading, reachOuts: false })["reach-outs"]).toBe("关");
+  });
+
+  it("朋友圈是开／关", () => {
+    expect(settingsSummaries({ ...loading, moments: true }).moments).toBe("开");
+    expect(settingsSummaries({ ...loading, moments: false }).moments).toBe("关");
   });
 
   it("自带密钥按 LLM、语音合成、语音识别的顺序列出填了的，一项都没填时「全部用部署者的服务」", () => {

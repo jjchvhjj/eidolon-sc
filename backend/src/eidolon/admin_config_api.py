@@ -29,6 +29,7 @@ from eidolon.live_config import (
     JUDGE_THRESHOLDS,
     LIMITS,
     MEMORY_LLM,
+    MOMENTS,
     PROXY,
     QWEATHER,
     REACH_OUTS,
@@ -188,6 +189,18 @@ class ReachOutsInput(BaseModel):
     per_day: Any
 
 
+class MomentsInput(BaseModel):
+    """Whether characters post moments, true or false, how many a day each user at most, a
+    whole number from 1 up, which map their places link to, and how many of each user's
+    comments a day they reply to, a whole number from 1 up, each of the last two unchanged
+    if not given; checked by the live configuration."""
+
+    enabled: Any
+    per_day: Any
+    map: Any = None
+    replies_per_day: Any = None
+
+
 class ProxyInput(BaseModel):
     """The proxy as the admin saves it: the switch, the address (a password typed into it
     is kept apart, as a key is; empty for none), and a switch for each of the deployer's
@@ -205,6 +218,7 @@ class ProxyInput(BaseModel):
     tts: StrictBool
     stt: StrictBool
     image: StrictBool
+    gpt_image: StrictBool
     own_llm: StrictBool
     own_tts: StrictBool
     own_stt: StrictBool
@@ -238,6 +252,7 @@ INPUTS: dict[str, type[BaseModel]] = {
     LIMITS: LimitsInput,
     AFFINITY: AffinityInput,
     REACH_OUTS: ReachOutsInput,
+    MOMENTS: MomentsInput,
     QWEATHER: QWeatherInput,
     PROXY: ProxyInput,
     SERVICE_STATUS: ServiceStatusInput,
@@ -249,7 +264,7 @@ def _change(item: str, body: BaseModel) -> dict[str, Any]:
     may be None, its protocol's default), a key, the judge model's account, workspace
     and region and a proxy's password only if given."""
     change = body.model_dump()
-    for field in ("account_id", "workspace_id", "region"):
+    for field in ("account_id", "workspace_id", "region", "map", "replies_per_day"):
         if change.get(field, "") is None:
             del change[field]
     if change.get("password", "") is None:

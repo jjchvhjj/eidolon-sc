@@ -3,13 +3,15 @@ what admins change in the admin console (ADR-0013). It is the admin console's on
 read and change the configuration.
 
 The configuration is in items, each a few fields saved and restored together: the chat
-and memory models, speech synthesis and recognition, image generation (`_Image`), the
+and memory models, speech synthesis and recognition, image generation (`_Image`) and GPT
+Image beside it (`_GptImage`), the
 judge model and its thresholds,
 the reranker's thresholds, and the limits (per hour, per call, and the turns each prompt
 carries, with the exempting keys), whether affinity and gifts are on, whether characters
 reach out to users and how often at most (GLOSSARY.md「搭话」), and which of the
 deployer's services and of users' own keys go through which proxy (GLOSSARY.md「网络代理」), and
-which services users are shown the status of, over how long (GLOSSARY.md「服务状态」). Overrides are
+which services users are shown the status of, over how long (GLOSSARY.md「服务状态」), and who
+may sign up (GLOSSARY.md「注册方式」). Overrides are
 kept in the database, one row per field, a key encrypted with a key derived from
 `EIDOLON_SECRET_KEY` (without it, keys cannot be changed here, only seen). A change to a
 service is tried before it is kept, as the chat model is when the server starts; it then holds for every turn and call that starts after
@@ -63,6 +65,10 @@ from eidolon.characters import Character
 from eidolon.clock import Clock
 from eidolon.config import (
     CLOUDFLARE_JUDGE_MODELS,
+    DEFAULT_MAP_SITE,
+    DEFAULT_MOMENT_REPLIES_PER_DAY,
+    DEFAULT_MOMENTS_PER_DAY,
+    MAP_SITES,
     DEFAULT_REACH_OUTS_PER_DAY,
     DEFAULT_BAILIAN_JUDGE_REGION,
     ChatModelSettings,
@@ -70,6 +76,7 @@ from eidolon.config import (
     FISH_AUDIO_MODELS,
     BailianJudgeSettings,
     CloudflareJudgeSettings,
+    GptImageSettings,
     ImageSettings,
     JevSettings,
     JudgeSettings,
@@ -78,6 +85,7 @@ from eidolon.config import (
     LLMSettings,
     OWN_KEYS_PROXIED,
     PROXIED_SERVICES,
+    REGISTRATIONS,
     SERVICE_NAMES,
     STATUS_WINDOWS,
     ProxiedService,
@@ -85,7 +93,9 @@ from eidolon.config import (
     QWEATHER_FIELDS,
     QWeatherSettings,
     qweather_host,
+    MomentSettings,
     ReachOutSettings,
+    Registration,
     Service,
     ServiceName,
     ServiceStatusSettings,
@@ -99,13 +109,16 @@ from eidolon.config import (
     with_proxy_password,
 )
 from eidolon.data_access import Database
-from eidolon.affinity import Judged
+from eidolon.affinity import Days, Judged
 from eidolon.affinity_judge import ModelAffinityJudge
 from eidolon.emotion import EmotionJudging, ModelEmotionJudge
 from eidolon.image_generation import (
     GENERATION_TIMEOUT,
+    GPT_GENERATION_TIMEOUT,
+    GptImageGenerator,
     ImageFailed,
     ImageGenerator,
+    try_gpt_image,
     try_image_service,
 )
 from eidolon.judge import (
@@ -139,15 +152,22 @@ MEMORY_LLM = "memory_llm"
 TTS = "tts"
 STT = "stt"
 IMAGE = "image"
+GPT_IMAGE = "gpt_image"
 JUDGE = "judge"
 JUDGE_THRESHOLDS = "judge_thresholds"
 RERANK = "rerank"
 LIMITS = "limits"
 AFFINITY = "affinity"
 REACH_OUTS = "reach_outs"
+LETTERS = "letters"
+MOMENTS = "moments"
+SCHEDULE = "schedule"
+CYCLES = "cycles"
+BAR = "bar"
 PROXY = "proxy"
 QWEATHER = "qweather"
 SERVICE_STATUS = "service_status"
+REGISTRATION = "registration"
 
 LLM_FIELDS = (
     "protocol", "base_url", "api_key", "model", "max_tokens", "reasoning_effort", "extra_body",
@@ -511,6 +531,41 @@ class _Image(_Item):
         return values, None
 
 
+class _GptImage(_Item):
+    """GPT Image (GLOSSARY.md「生图」), for moments' pictures no one is in: where, with which
+    key and model, at which quality, in which art style; off without a key. Tried as image
+    generation is, on one picture of fixed scenery."""
+
+    name = GPT_IMAGE
+    fields = ("base_url", "api_key", "model", "quality", "style")
+    secrets = frozenset({"api_key"})
+
+    def env(self) -> Values:
+        gpt = self.c.settings.gpt_image
+        values = asdict(gpt or GptImageSettings(""))
+        return values | {"api_key": gpt.api_key if gpt else None}
+
+    def normalized(self, change: Values) -> Values:
+        """An address without its trailing slash; an art style left out or empty is the
+        default one."""
+        style = (change.get("style") or "").strip()
+        change = change | {"style": style or GptImageSettings("").style}
+        if "base_url" in change:
+            change["base_url"] = change["base_url"].rstrip("/")
+        return change
+
+    async def tried(self, values: Values) -> tuple[Values, Any]:
+        if values == self.c.effective(self.name):
+            return values, None
+        if not values["api_key"]:
+            raise ConfigRejected("还没有 GPT Image 的 key，请填写")
+        try:
+            await try_gpt_image(GptImageGenerator(_gpt_image(values), self.c._gpt_images))
+        except ImageFailed as e:
+            raise ConfigRejected(e.detail[:MAX_REASON_LENGTH]) from None
+        return values, None
+
+
 class _Judge(_Item):
     name = JUDGE
     fields = ("provider", "api_key", "model", "account_id", "workspace_id", "region", "emotion_timeout")
@@ -748,6 +803,146 @@ class _ReachOuts(_Item):
         return current | change
 
 
+class _Letters(_Item):
+    """Whether characters write letters on their occasions (GLOSSARY.md「信」), as `.env` has
+    it (off by default); not tried."""
+
+    name = LETTERS
+    fields = ("enabled",)
+
+    def env(self) -> Values:
+        return {"enabled": self.c.settings.letters}
+
+    def candidate(self, current: Values, change: Values) -> Values:
+        if not isinstance(change.get("enabled"), bool):
+            raise ConfigInvalid(f"信需要是 true 或 false，而不是 {change.get('enabled')!r}")
+        return current | change
+
+
+class _Moments(_Item):
+    """Whether characters post moments (GLOSSARY.md「朋友圈」), as `.env` has it (off by
+    default), how many moments each user may have a day, a whole number from 1 up, which
+    map their places link to, OpenStreetMap by default, and how many of each user's comments
+    a day they reply to, a whole number from 1 up; not tried."""
+
+    name = MOMENTS
+    fields = ("enabled", "per_day", "map", "replies_per_day")
+
+    def env(self) -> Values:
+        return {
+            "enabled": self.c.settings.moments, "per_day": DEFAULT_MOMENTS_PER_DAY,
+            "map": DEFAULT_MAP_SITE, "replies_per_day": DEFAULT_MOMENT_REPLIES_PER_DAY,
+        }
+
+    def candidate(self, current: Values, change: Values) -> Values:
+        if "enabled" in change and not isinstance(change["enabled"], bool):
+            raise ConfigInvalid(f"朋友圈需要是 true 或 false，而不是 {change['enabled']!r}")
+        per_day = change.get("per_day", current["per_day"])
+        if isinstance(per_day, bool) or not isinstance(per_day, int) or per_day < 1:
+            raise ConfigInvalid(f"每位用户每天最多几条动态需要是正整数，而不是 {per_day!r}")
+        if "map" in change and change["map"] not in MAP_SITES:
+            raise ConfigInvalid(f"地图需要是 {'、'.join(MAP_SITES)} 之一，而不是 {change['map']!r}")
+        replies = change.get("replies_per_day", current["replies_per_day"])
+        if isinstance(replies, bool) or not isinstance(replies, int) or replies < 1:
+            raise ConfigInvalid(f"每位用户每天最多回几条评论需要是正整数，而不是 {replies!r}")
+        return current | change
+
+
+class _QWeather(_Item):
+    """The deployer's QWeather account (和风天气), for where the producer is: its own API
+    host, the developer's, the project's and the credential's ids, and the Ed25519 private
+    key, all of them or none (`.env`'s none, to begin with). A change is tried by finding the
+    city at Beijing, unless it changes nothing; it is not tried again as the server starts,
+    QWeather's being no service a turn waits on."""
+
+    name = QWEATHER
+    fields = QWEATHER_FIELDS
+    secrets = frozenset({"private_key"})
+
+    def env(self) -> Values:
+        qweather = self.c.settings.qweather
+        if qweather is None:
+            return dict.fromkeys(QWEATHER_FIELDS)
+        return asdict(qweather) | {"private_key": private_key_body(qweather.private_key)}
+
+    def normalized(self, change: Values) -> Values:
+        """Each as it may be written: the host with or without `https://`, the private key
+        in PEM or its base64 alone, kept as the base64 alone."""
+        change = {
+            f: v.strip() if isinstance(v, str) else v for f, v in change.items()
+        }
+        if isinstance(change.get("host"), str):
+            change["host"] = qweather_host(change["host"])
+        if isinstance(change.get("private_key"), str):
+            change["private_key"] = private_key_body(change["private_key"])
+        return change
+
+    def candidate(self, current: Values, change: Values) -> Values:
+        for field, value in change.items():
+            if not isinstance(value, str) or not value:
+                raise ConfigInvalid(f"和风天气的 {field} 不能为空")
+        return current | change
+
+    async def tried(self, values: Values) -> tuple[Values, Any]:
+        if values == self.c.effective(self.name):
+            return values, None
+        if missing := [f for f in QWEATHER_FIELDS if not values[f]]:
+            raise ConfigRejected(f"和风天气还缺 {'、'.join(missing)}，请填写")
+        try:
+            await self.c.qweather.tried(_qweather(values))
+        except QWeatherFailed as e:
+            raise ConfigRejected(str(e)[:MAX_REASON_LENGTH]) from None
+        return values, None
+
+
+class _Schedule(_Item):
+    """Whether each week's jobs are published for producers to schedule (GLOSSARY.md「日程」),
+    as `.env` has it (on by default); not tried."""
+
+    name = SCHEDULE
+    fields = ("enabled",)
+
+    def env(self) -> Values:
+        return {"enabled": self.c.settings.schedule}
+
+    def candidate(self, current: Values, change: Values) -> Values:
+        if not isinstance(change.get("enabled"), bool):
+            raise ConfigInvalid(f"日程需要是 true 或 false，而不是 {change.get('enabled')!r}")
+        return current | change
+
+
+class _Cycles(_Item):
+    """Whether her cycle has a part in how she is (GLOSSARY.md「周期」), as `.env` has it (on
+    by default); not tried."""
+
+    name = CYCLES
+    fields = ("enabled",)
+
+    def env(self) -> Values:
+        return {"enabled": self.c.settings.cycles}
+
+    def candidate(self, current: Values, change: Values) -> Values:
+        if not isinstance(change.get("enabled"), bool):
+            raise ConfigInvalid(f"周期需要是 true 或 false，而不是 {change.get('enabled')!r}")
+        return current | change
+
+
+class _Bar(_Item):
+    """Whether the bar is open (GLOSSARY.md「酒吧」), as `.env` has it (on by default); not
+    tried."""
+
+    name = BAR
+    fields = ("enabled",)
+
+    def env(self) -> Values:
+        return {"enabled": self.c.settings.bar}
+
+    def candidate(self, current: Values, change: Values) -> Values:
+        if not isinstance(change.get("enabled"), bool):
+            raise ConfigInvalid(f"酒吧需要是 true 或 false，而不是 {change.get('enabled')!r}")
+        return current | change
+
+
 PROXY_LABELS: dict[ProxiedService, str] = {
     "chat_llm": "扮演角色的 LLM",
     "memory_llm": "后台模型",
@@ -757,6 +952,7 @@ PROXY_LABELS: dict[ProxiedService, str] = {
     "tts": "语音合成",
     "stt": "语音识别",
     "image": "生图",
+    "gpt_image": "GPT Image",
     "own_llm": "自带的 LLM",
     "own_tts": "自带的语音合成",
     "own_stt": "自带的语音识别",
@@ -833,53 +1029,6 @@ class _Proxy(_Item):
         return shown
 
 
-class _QWeather(_Item):
-    """The deployer's QWeather account (和风天气), for where the producer is: its own API
-    host, the developer's, the project's and the credential's ids, and the Ed25519 private
-    key, all of them or none (`.env`'s none, to begin with). A change is tried by finding the
-    city at Beijing, unless it changes nothing; it is not tried again as the server starts,
-    QWeather's being no service a turn waits on."""
-
-    name = QWEATHER
-    fields = QWEATHER_FIELDS
-    secrets = frozenset({"private_key"})
-
-    def env(self) -> Values:
-        qweather = self.c.settings.qweather
-        if qweather is None:
-            return dict.fromkeys(QWEATHER_FIELDS)
-        return asdict(qweather) | {"private_key": private_key_body(qweather.private_key)}
-
-    def normalized(self, change: Values) -> Values:
-        """Each as it may be written: the host with or without `https://`, the private key
-        in PEM or its base64 alone, kept as the base64 alone."""
-        change = {
-            f: v.strip() if isinstance(v, str) else v for f, v in change.items()
-        }
-        if isinstance(change.get("host"), str):
-            change["host"] = qweather_host(change["host"])
-        if isinstance(change.get("private_key"), str):
-            change["private_key"] = private_key_body(change["private_key"])
-        return change
-
-    def candidate(self, current: Values, change: Values) -> Values:
-        for field, value in change.items():
-            if not isinstance(value, str) or not value:
-                raise ConfigInvalid(f"和风天气的 {field} 不能为空")
-        return current | change
-
-    async def tried(self, values: Values) -> tuple[Values, Any]:
-        if values == self.c.effective(self.name):
-            return values, None
-        if missing := [f for f in QWEATHER_FIELDS if not values[f]]:
-            raise ConfigRejected(f"和风天气还缺 {'、'.join(missing)}，请填写")
-        try:
-            await self.c.qweather.tried(QWeatherSettings(**{f: values[f] for f in QWEATHER_FIELDS}))
-        except QWeatherFailed as e:
-            raise ConfigRejected(str(e)[:MAX_REASON_LENGTH]) from None
-        return values, None
-
-
 class _ServiceStatus(_Item):
     """Which services users are shown the status of (GLOSSARY.md「服务状态」), a switch for
     each, and how many of the latest minutes it goes by; not tried. A service the deployment
@@ -903,6 +1052,24 @@ class _ServiceStatus(_Item):
                     )
             elif not isinstance(value, bool):
                 raise ConfigInvalid(f"显示与否需要是 true 或 false，而不是 {value!r}")
+        return current | change
+
+
+class _Registration(_Item):
+    """Who may sign up (GLOSSARY.md「注册方式」): anyone, or only those who bring an invite
+    link, as `.env` has it (anyone by default); not tried."""
+
+    name = REGISTRATION
+    fields = ("mode",)
+
+    def env(self) -> Values:
+        return {"mode": self.c.settings.registration}
+
+    def candidate(self, current: Values, change: Values) -> Values:
+        if change.get("mode") not in REGISTRATIONS:
+            raise ConfigInvalid(
+                f"注册方式只能是 {'、'.join(REGISTRATIONS)}，而不是 {change.get('mode')!r}"
+            )
         return current | change
 
 
@@ -940,6 +1107,7 @@ class LiveConfig:
         routes: ProxyRoutes | None = None,
         reach: Reach = reach_provider,
         image_client: httpx.AsyncClient | None = None,
+        gpt_image_client: httpx.AsyncClient | None = None,
         qweather_transport: httpx.AsyncBaseTransport | None = None,
     ) -> None:
         """The overrides are kept in the database `db` is on. The chat, memory and judge
@@ -947,12 +1115,16 @@ class LiveConfig:
         `activity`; `speech` tries the keys for speech synthesis
         and recognition. Each service goes through the proxy or direct as `routes` have
         it, kept to the proxy settings in effect; a change to them is tried by `reach`.
-        Image generation is on `image_client`, by default the routes' for it; QWeather is
+        Image generation is on `image_client`, GPT Image on `gpt_image_client`, by default
+        the routes' for each; QWeather is
         asked over `qweather_transport`, by default its own (`qweather`)."""
         self.settings = settings
         self._clients = clients
         self._routes = routes or ProxyRoutes(settings.proxy)
         self._images = image_client or self._routes.client("image", GENERATION_TIMEOUT)
+        self._gpt_images = gpt_image_client or self._routes.client(
+            "gpt_image", GPT_GENERATION_TIMEOUT
+        )
         self._reach = reach
         self._clock = clock
         self._speech = speech
@@ -969,9 +1141,9 @@ class LiveConfig:
             for item in (
                 # The proxy first: as the server starts, the services are tried through it.
                 _Proxy(self), _ChatLLM(self), _MemoryLLM(self), _TTS(self), _STT(self),
-                _Image(self), _Judge(self), _JudgeThresholds(self), _Rerank(self),
-                _Limits(self), _Affinity(self), _ReachOuts(self), _QWeather(self),
-                _ServiceStatus(self),
+                _Image(self), _GptImage(self), _Judge(self), _JudgeThresholds(self), _Rerank(self),
+                _Limits(self), _Affinity(self), _ReachOuts(self), _Letters(self), _Moments(self), _QWeather(self), _Schedule(self),
+                _Cycles(self), _Bar(self), _ServiceStatus(self), _Registration(self),
             )
         }
         self._failures: dict[str, str] = {}
@@ -1076,6 +1248,42 @@ class LiveConfig:
         return ReachOutSettings(values["enabled"], values["per_day"])
 
     @property
+    def moments(self) -> MomentSettings:
+        """Whether characters post moments now, how many a day each user at most, which map
+        their places link to, and how many of each user's comments a day they reply to at
+        most."""
+        values = self.effective(MOMENTS)
+        return MomentSettings(
+            values["enabled"], values["per_day"], values["map"], values["replies_per_day"]
+        )
+
+    @property
+    def qweather_settings(self) -> QWeatherSettings | None:
+        """The deployer's QWeather account in effect now; None without one."""
+        values = self.effective(QWEATHER)
+        return _qweather(values) if all(values.get(f) for f in QWEATHER_FIELDS) else None
+
+    @property
+    def letters_on(self) -> bool:
+        """Whether characters write letters on their occasions now."""
+        return self.effective(LETTERS)["enabled"]
+
+    @property
+    def schedule_on(self) -> bool:
+        """Whether each week's jobs are published for producers to schedule now."""
+        return self.effective(SCHEDULE)["enabled"]
+
+    @property
+    def cycles_on(self) -> bool:
+        """Whether the deployment has her cycle have a part in how she is now."""
+        return self.effective(CYCLES)["enabled"]
+
+    @property
+    def bar_on(self) -> bool:
+        """Whether the bar is open now."""
+        return self.effective(BAR)["enabled"]
+
+    @property
     def proxy_settings(self) -> ProxySettings:
         """Which of the deployer's services go through which proxy now."""
         return _proxy_settings(self.effective(PROXY))
@@ -1150,6 +1358,30 @@ class LiveConfig:
         """The deployer's image generation in effect now, to generate on; None without it."""
         settings = self.image_settings
         return None if settings is None else ImageGenerator(settings, self._images)
+
+    @property
+    def gpt_image_settings(self) -> GptImageSettings | None:
+        """GPT Image in effect now; None without its key."""
+        values = self.effective(GPT_IMAGE)
+        return _gpt_image(values) if values["api_key"] else None
+
+    @property
+    def gpt_image_style(self) -> str:
+        """The art style GPT Image draws in now, configured or not."""
+        return self.effective(GPT_IMAGE)["style"]
+
+    def gpt_image_generator(self) -> GptImageGenerator | None:
+        """GPT Image in effect now, to generate moments' pictures no one is in on, only
+        beside the deployer's image generation; None without either."""
+        settings = self.gpt_image_settings
+        if settings is None or self.image_settings is None:
+            return None
+        return GptImageGenerator(settings, self._gpt_images)
+
+    @property
+    def registration(self) -> Registration:
+        """Who may sign up now."""
+        return self.effective(REGISTRATION)["mode"]
 
     @property
     def history_turns(self) -> int | None:
@@ -1369,14 +1601,6 @@ class LiveConfig:
         for listener in self._listeners:
             await listener()
 
-    @property
-    def qweather_settings(self) -> QWeatherSettings | None:
-        """The deployer's QWeather account in effect now; None without one."""
-        values = self.effective(QWEATHER)
-        if not all(values.get(f) for f in QWEATHER_FIELDS):
-            return None
-        return QWeatherSettings(**{f: values[f] for f in QWEATHER_FIELDS})
-
     async def _judge_changed(self, before: Values, after: Values, *, clear: bool) -> None:
         """The judge model went from `before`'s to `after`'s: a model not calibrated is
         warned of, and with `clear`, thresholds that no longer hold for it go."""
@@ -1479,6 +1703,8 @@ class LiveConfig:
             targets["stt"] = PROVIDER_URLS[where]
         if (image := self.image_settings) is not None:
             targets["image"] = image.base_url
+        if (gpt := self.gpt_image_settings) is not None:
+            targets["gpt_image"] = gpt.base_url
         return targets
 
     async def _reach_changed(self, before: ProxySettings, after: ProxySettings) -> None:
@@ -1589,7 +1815,8 @@ class LiveConfig:
         self._failures.pop(name, None)
 
     def _read_only(self) -> list[dict[str, Any]]:
-        """What is only shown, with why: never a key, only whether it is set."""
+        """What is only shown, with why: never a key, only whether it is set; the admins,
+        `everyone` while everyone is one (`Settings.everyone_admin`)."""
         s = self.settings
         turn = s.turn.urls if s.turn else []
         ice = [u for server in s.ice_servers for u in _urls(server["urls"])]
@@ -1597,7 +1824,8 @@ class LiveConfig:
             f"{s.embedding.provider} · {s.embedding.model}" if s.embedding else None
         )
         values: dict[str, Any] = {
-            "admins": sorted(f"{p}:{subject}" for p, subject in s.admins),
+            "admins": "everyone" if s.everyone_admin
+            else sorted(f"{p}:{subject}" for p, subject in s.admins),
             "secret_key": s.secret_key is not None,
             "oauth": [name for name, o in (("github", s.github), ("google", s.google)) if o],
             "domain": s.domain,
@@ -1752,6 +1980,14 @@ def _llm(values: Values) -> LLMSettings:
 
 def _image(values: Values) -> ImageSettings:
     return ImageSettings(**{field: values[field] for field in _Image.fields})
+
+
+def _gpt_image(values: Values) -> GptImageSettings:
+    return GptImageSettings(**{field: values[field] for field in _GptImage.fields})
+
+
+def _qweather(values: Values) -> QWeatherSettings:
+    return QWeatherSettings(**{f: values[f] for f in QWEATHER_FIELDS})
 
 
 def _chat_model(values: Values) -> ChatModelSettings:

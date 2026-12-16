@@ -111,6 +111,7 @@ def add_dashboard_routes(app: FastAPI, backend: Backend) -> None:
         reach_out_records = [r for r in tally.records if r.kind == "reach_out"]
         task_records = [r for r in tally.records if r.kind == "daily_task"]
         achievement_records = [r for r in tally.records if r.kind == "achievement"]
+        moment_records = [r for r in tally.records if r.kind in ("moment", "moment_reply")]
         section_shown = bool(backend.config.affinity_on or task_records or achievement_records)
         names = {id: c.name for id, c in backend.characters.items()}
         spent = cost(tally.calls, pricing, starts)
@@ -132,6 +133,10 @@ def add_dashboard_routes(app: FastAPI, backend: Backend) -> None:
             "reach_outs": (
                 reach_outs(reach_out_records)
                 if backend.config.reach_outs.enabled or reach_out_records else None
+            ),
+            "moments": (
+                moments(moment_records, await backend.moments.liked_or_commented_share())
+                if backend.config.moments.enabled or moment_records else None
             ),
             "daily_tasks": daily_tasks(task_records) if section_shown else None,
             "achievements": achievements(achievement_records) if section_shown else None,
@@ -382,6 +387,22 @@ def reach_outs(records: Sequence[RecordGroup]) -> dict:
         "answered_share": (
             _count(r for r in succeeded if r.answered) / _count(succeeded) if succeeded else None
         ),
+    }
+
+
+def moments(records: Sequence[RecordGroup], liked_or_commented_share: float | None) -> dict:
+    """How many moments were posted and failed, how many of the producer's comments she replied
+    to and failed to (a reply rejected neither), and `liked_or_commented_share`; not by
+    character."""
+    posts = [r for r in records if r.kind == "moment"]
+    replies = [r for r in records if r.kind == "moment_reply"]
+    return {
+        "posted": _count(r for r in posts if r.result == "success"),
+        "posts_failed": _count(r for r in posts if r.result == "failed"),
+        "replied": _count(r for r in replies if r.result == "success"),
+        "replies_failed": _count(r for r in replies if r.result == "failed"),
+        "liked_or_commented_share": None if liked_or_commented_share is None
+        else liked_or_commented_share,
     }
 
 

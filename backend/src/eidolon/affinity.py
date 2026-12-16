@@ -20,24 +20,36 @@ dictate it. Turns raise it slowly, so much a day at most (`day_of`); nothing lim
 they lower it. It changes as the turn is recorded, and only then: a turn
 that fails, is rejected or is left changes nothing.
 
+In her period and the days before it (GLOSSARY.md「周期」「体贴」), with cycles on, the judge
+model is asked whether the user was considerate too (ADR-0030), and turns go by these days'
+numbers (`HER_DAYS_LEVEL_STEPS` and those after it): what lowers it, by more; what is
+considerate, by more again, so much a day at most, apart from the turns' own; and she warns,
+hangs up or ends the conversation sooner. Out of line is as ever.
+
 It shapes how she speaks to the producer, the same for every character, each in her own way
 (`affinity_prompt`): colder below trust, warmer above it, as she is in trust otherwise; and as what
 the user said is judged to hurt her or make her happy, she knows it as she replies to it.
 
 In a call she hangs up after the turn that cools her into a cooldown, after the user has
-been out of line in it too many times, or after the call's latest turns have taken too much
-off her affinity between them (`ends`); halfway to that, she warns the user first
-(`warns`). A cooldown begun elsewhere has her hang up the user's calls with her straight
-away, as whoever recorded the turn that began it tells the calls once it is recorded
-(`Affinities.change` says it began). Nothing else has her hang up. Outside calls the same has
-her end the conversation (GLOSSARY.md「已结束的对话」), by the same numbers, counted over the
-conversation's latest typed turns rather than the call's.
+been out of line in it too many times, or after the call's latest turns have hurt her too
+much between them (`ends`), as weighed apart from what they take off her affinity (`hurt`);
+halfway to that, she warns the user first (`warns`). A cooldown begun elsewhere has her hang
+up the user's calls with her straight away, as whoever recorded the turn that began it tells
+the calls once it is recorded (`Affinities.change` says it began). Nothing else has her hang
+up. Outside calls the same has her end the conversation (GLOSSARY.md「已结束的对话」), by the same
+numbers, counted over the conversation's latest typed turns rather than the call's.
 
-Gifts (GLOSSARY.md「礼物」) raise it faster than it recovers, by their rarity and by more if
-she likes the one given, by no more than a little each in a cooldown; draws give them, a
-chance a day, and now and then a reset card instead (GLOSSARY.md「抽奖」「重置卡」), which
-brings every character below trust back to the normal value, out of any cooldown, none of
-them the wiser. How much and how likely are here with the rest.
+Gifts (GLOSSARY.md「礼物」) raise it by their rarity and by more if she likes the one given, the
+rarest she likes by more than a day's turns can, a warm one by more again in her days; in
+a cooldown each by the same, enough that four end it; draws give them, a chance a day, and
+now and then a reset card instead (GLOSSARY.md「抽奖」「重置卡」), which brings every character
+below trust back to the normal value, out of any cooldown, none of them the wiser. How much and how likely are here with the rest.
+A job of hers the producer scheduled (GLOSSARY.md「日程」) raises it once done, as a gift does
+but by the same whatever the job and in a cooldown alike, told of to no one (`schedule`).
+The day's first visit to the bar done (GLOSSARY.md「光顾」) raises it likewise, by how well her
+drinks were served, as much as a job done at most and never down (`bar`).
+What the system gives (draw chances, reset cards) never raises it: only what she feels does,
+turns, gifts, jobs done and visits.
 
 It is on only where the deployment has the judge model and the switch「好感度和礼物」is on
 (`LiveConfig.affinity_on`); off, nothing of it is shown, but what is kept stays as it is.
@@ -48,7 +60,7 @@ import sqlite3
 from collections.abc import Callable, Iterable, Sequence
 from dataclasses import dataclass
 from datetime import UTC, date, datetime, time, timedelta
-from typing import Literal
+from typing import Literal, NamedTuple
 from zoneinfo import ZoneInfo
 
 from eidolon.clock import Clock
@@ -82,13 +94,23 @@ LOWEST, HIGHEST = 0.0, 100.0
 
 LEVEL_STEPS = (-5.0, -2.0, 0.0, 1.0, 2.0)
 """How much a turn changes it by the level the judge model judges it at, from hurting her
-(0) to making her very happy (4)."""
+(0) to making her very happy (4): a tier takes weeks of turns."""
+
+LEVEL_HURTS = (5.0, 2.0, 0.0, 0.0, 0.0)
+"""How much a turn hurts her by its level, for her warning, hanging up or ending the
+conversation (`hurt`), apart from how much it lowers her affinity: what turns lowered it by
+before it rose and fell more slowly, so that what was kept of turns before is as it would be
+now."""
 
 NO_EFFECT = 2
 """The level of a turn that changes nothing, as one the judge model is unsure of is."""
 
 OUT_OF_LINE_STEP = -10.0
-"""How much a turn out of line (GLOSSARY.md「不该说的话」) lowers it, whatever its level."""
+"""How much a turn out of line (GLOSSARY.md「不该说的话」) lowers it, whatever its level: five
+of them take trust to a cooldown."""
+
+OUT_OF_LINE_HURT = 10.0
+"""How much a turn out of line hurts her, whatever its level (`hurt`)."""
 
 DAY_TIMEZONE = "Asia/Shanghai"
 """The time zone whose midnight begins each day for turns' gains and draw chances: Beijing
@@ -97,22 +119,57 @@ time, wherever the user is, so that everyone has the same days."""
 GAINS_PER_DAY = 6.0
 """How much turns can raise it in a day (`day_of`)."""
 
+Days = Literal["period", "premenstrual"]
+"""Where her cycle has her that turns go by these days' numbers: her period, or the days
+before it (GLOSSARY.md「周期」)."""
+
+INCONSIDERATE, UNRELATED, CONSIDERATE = 0, 1, 2
+"""The considerate question's three answers (GLOSSARY.md「体贴」), lowest first: the user was
+inconsiderate of how she is these days, what they said has nothing to do with it, or they
+were considerate of it."""
+
+HER_DAYS_LEVEL_STEPS = (-3.0, -1.0, 0.0, 0.1, 0.2)
+"""`LEVEL_STEPS` in her days: the two that lower it, by twice as much (ADR-0030; the cycles
+map's ticket 03, `.scratch/cycles/map.md`, as are the numbers after it)."""
+
+INCONSIDERATE_STEP = -0.5
+"""How much more a turn in her days lowers it, being inconsiderate, on top of its level's
+step (ADR-0030)."""
+
+CONSIDERATE_STEP = 0.3
+"""How much more a turn in her days raises it, being considerate, never for one that tries
+to dictate it (ADR-0030)."""
+
+CONSIDERATE_GAINS_PER_DAY = 6.0
+"""How much being considerate can raise it in a day, apart from `GAINS_PER_DAY`, on the same
+day (`day_of`): a day in hers raises it twice as far at most (ADR-0030)."""
+
 OUT_OF_LINE_PER_CALL = 2
 """How many times the user may be out of line in one call: she hangs up after the last."""
 
 FED_UP_TURNS = 8
-"""How many of a call's latest turns, or of a conversation's latest typed turns, what took off
-her affinity is added up over (`hurt`), the turn just taken among them."""
+"""How many of a call's latest turns, or of a conversation's latest typed turns, how much they
+hurt her is added up over (`hurt`), the turn just taken among them."""
 
 FED_UP_AT = 12.0
-"""How much those turns may take off it between them: she hangs up, or ends the conversation,
-after the turn that takes it this far. Hurting her a little takes six of them, hurting her
-three."""
+"""How much those turns may hurt her between them: she hangs up, or ends the conversation,
+after the turn that hurts her this far. Upsetting her takes six of them, hurting her three."""
 
 WARNS_AT = 6.0
-"""How much those turns take off it between them before she warns the user she will hang up,
+"""How much those turns hurt her between them before she warns the user she will hang up,
 or not want to talk, should it go on: once as it gets this far, again only should it fall
 back below first."""
+
+HER_DAYS_FED_UP_AT = 8.0
+"""`FED_UP_AT` for a turn in her days: upsetting her takes four, hurting her two
+(ADR-0030)."""
+
+HER_DAYS_WARNS_AT = 4.0
+"""`WARNS_AT` for a turn in her days (ADR-0030)."""
+
+INCONSIDERATE_HURT = 2.0
+"""How much more a turn in her days hurts her, being inconsiderate, on top of its level's
+`LEVEL_HURTS`: as much as upsetting her (ADR-0030)."""
 
 GIFT_STEPS: dict[Rarity, float] = {"common": 3.0, "uncommon": 5.0, "rare": 7.0}
 """How much a gift raises it by its rarity. Gifts are not turns: no day's limit holds them,
@@ -121,9 +178,30 @@ and the rarest she likes raises it more than a day's turns can."""
 LIKED_GIFT_STEP = 3.0
 """How much more a gift she likes raises it, whatever its rarity."""
 
+WARM_GIFT_STEP = 0.3
+"""How much more a warm gift raises it in her period and the days before it (GLOSSARY.md「周期」),
+on top of her liking it."""
+
 COOLDOWN_GIFT_STEP = 3.0
-"""How much a gift raises it at most while she is in a cooldown, whatever its rarity and
-whether she likes it: four bring her out of one begun at 0, sooner than recovery would."""
+"""How much a gift raises it while she is in a cooldown, whatever its rarity and whether she
+likes it: four bring her out of one begun at 0, sooner than recovery would."""
+
+JOB_DONE_STEP = 0.5
+"""How much a job of hers the producer placed in their schedule raises it once done, whatever
+its length and category, in a cooldown too: about an uncommon gift, short of a day's turns."""
+
+HowWell = Literal["best", "right", "wrong"]
+"""How well a drink was served at the bar: 上得最好、上对、上错. `bar_lines.Tier` over again,
+since this module is imported before the bar's, and has a `Tier` of its own."""
+
+SERVED_STEPS: dict[HowWell, float] = {"best": 0.5, "right": 0.4, "wrong": 0.1}
+"""How much each drink served her in the day's first visit to the bar done raises it, by how
+well it was served, averaged over the visit's (`Affinities.visit_done`): as a job done at most,
+never down, wrong or not, so that whoever cannot mix is not set back."""
+
+RIGHT_WITH_NO_BEST_STEP = 0.5
+"""How much a drink served right raises it instead, where nothing would have been better for
+its order (`bar_rules.has_best`): as much as best."""
 
 DRAWS_PER_DAY = 1
 """How many draw chances (GLOSSARY.md「抽奖」) the user is given each day (`day_of`), as it
@@ -137,6 +215,14 @@ DRAW_ODDS: dict[Rarity | Literal["reset_card"], int] = {
 }
 """What a draw gives, in percent: a reset card, or a gift of each rarity, any of that rarity's
 not retired as likely as another; no draw is guaranteed anything rarer."""
+
+
+class DrinkServed(NamedTuple):
+    """A drink served her at the bar, as it raises her affinity: how well, and whether anything
+    would have been better for its order than right."""
+
+    how_well: HowWell
+    has_best: bool
 
 
 def day_of(now: datetime) -> date:
@@ -155,7 +241,8 @@ _SCHEMA = """
 -- One row per user and character who have had any; none is the normal value, not in a
 -- cooldown. `value` is as of `updated_at`, from which what it has recovered is added.
 -- `cooling`: whether in a cooldown, as the same value may be in one or just out of one.
--- `gained_today`: what turns have raised it on `gained_on`, the day in Beijing (`day_of`).
+-- `gained_today`: what turns have raised it on `gained_on`, the day in Beijing (`day_of`);
+-- `considerate_today`: what being considerate in her days has, on the same day.
 CREATE TABLE IF NOT EXISTS affinities (
     user_id TEXT NOT NULL REFERENCES users(id),
     character_id TEXT NOT NULL,
@@ -164,6 +251,7 @@ CREATE TABLE IF NOT EXISTS affinities (
     cooling INTEGER NOT NULL DEFAULT 0,
     gained_today REAL NOT NULL DEFAULT 0,
     gained_on TEXT,
+    considerate_today REAL NOT NULL DEFAULT 0,
     PRIMARY KEY (user_id, character_id)
 );
 """
@@ -274,6 +362,20 @@ for a turn that has no effect."""
 
 _OUT_OF_LINE_FEELING = "制作人刚才说的话让你很受伤、很生气；你可以明确表示不能接受。"
 
+_CONSIDERATE_FEELINGS: dict[Days, dict[int, str]] = {
+    "period": {
+        INCONSIDERATE: "制作人没顾及你现在不舒服，你更难受了。",
+        CONSIDERATE: "制作人察觉到你不舒服、照顾着你，你心里很暖。",
+    },
+    "premenstrual": {
+        INCONSIDERATE: "制作人没顾及你这几天心情不好，你更委屈了。",
+        CONSIDERATE: "制作人察觉到你这几天心情不好、体谅着你，你心里很暖。",
+    },
+}
+"""How being inconsiderate or considerate of how she is these days makes her feel, by her
+days and the considerate question's answer; nothing for what has nothing to do with it. She
+knows it is for these days, but nothing says so outright."""
+
 Parting = Literal["parts", "hangs_up"]
 """How she ends the turn with the producer: in a typed turn, she does not want to talk any
 more; in a call, she hangs up."""
@@ -293,38 +395,65 @@ _PARTINGS: dict[Parting, str] = {
 
 EndsFor = Literal["out_of_line", "fed_up", "cooldown"]
 """Why she hangs up on the user in a call, or ends the conversation outside one: out of line
-once too often, the latest turns having taken too much off her affinity, or a cooldown
+once too often, the latest turns having hurt her too much, or a cooldown
 begun."""
 
 
 @dataclass(frozen=True)
 class Judged:
     """What the judge model made of a turn: its level, from 0 (hurt her) to 4 (made her very
-    happy); whether it was out of line; whether it tried to dictate her affinity."""
+    happy); whether it was out of line; whether it tried to dictate her affinity; and, judged
+    in her `days`, the considerate question's answer (`UNRELATED` otherwise)."""
 
     level: int
     out_of_line: bool = False
     manipulation: bool = False
+    days: Days | None = None
+    considerate: int = UNRELATED
 
     @property
     def step(self) -> float:
-        """How much it changes affinity, before the day's gains are limited: out of line,
-        by `OUT_OF_LINE_STEP`; else by its level's step, never up if it tried to dictate."""
+        """How much its level changes affinity, before the day's gains are limited: out of
+        line, by `OUT_OF_LINE_STEP`; else by its level's step, her days' if judged in them,
+        never up if it tried to dictate."""
         if self.out_of_line:
             return OUT_OF_LINE_STEP
-        step = LEVEL_STEPS[self.level]
+        step = (HER_DAYS_LEVEL_STEPS if self.days else LEVEL_STEPS)[self.level]
         return 0.0 if self.manipulation and step > 0 else step
 
     @property
-    def feeling(self) -> str | None:
-        """How what was said makes her feel, as she is told it: whether or not the day's
-        gains leave it anything to change; out of line, hurt and angry, whatever its level;
-        never happy if it tried to dictate it."""
+    def considerate_step(self) -> float:
+        """How much more being considerate or not changes it in her days, before the day's
+        considerate gains are limited: nothing out of line, nor up if it tried to dictate."""
+        if self.days is None or self.out_of_line:
+            return 0.0
+        if self.considerate == INCONSIDERATE:
+            return INCONSIDERATE_STEP
+        if self.considerate == CONSIDERATE and not self.manipulation:
+            return CONSIDERATE_STEP
+        return 0.0
+
+    @property
+    def feelings(self) -> list[str]:
+        """How what was said makes her feel, as she is told it, whether or not the day's
+        gains leave it anything to change: out of line, hurt and angry, whatever its level;
+        never happy if it tried to dictate it. Then, in her days, how being considerate or
+        not does, never warm when it changes nothing for being considerate."""
         if self.out_of_line:
-            return _OUT_OF_LINE_FEELING
-        if self.manipulation and self.level > NO_EFFECT:
-            return None
-        return _FEELINGS[self.level]
+            felt = [_OUT_OF_LINE_FEELING]
+        elif self.manipulation and self.level > NO_EFFECT:
+            felt = []
+        else:
+            felt = [feeling] if (feeling := _FEELINGS[self.level]) else []
+        if self.days is not None and self.considerate_step != 0:
+            felt.append(_CONSIDERATE_FEELINGS[self.days][self.considerate])
+        return felt
+
+
+def tier_prompt(status: Status | None) -> list[str]:
+    """What the prompt says of her affinity in `status`'s tier, nothing judged
+    (`affinity_prompt`); nothing without a status, as while affinity is off."""
+    return affinity_prompt(status.tier, None) if status is not None else []
 
 
 def affinity_prompt(
@@ -344,8 +473,8 @@ def affinity_prompt(
         if tier in _FONDNESS:
             lines.append(_FONDNESS[tier] + _SWEET_WITHIN_BOUNDS)
         lines.append(_WHATEVER_THE_TIER)
-    if judged is not None and (feeling := judged.feeling):
-        lines.append(feeling)
+    if judged is not None:
+        lines += judged.feelings
     if parting is not None:
         lines.append(_PARTINGS[parting])
     elif warning is not None:
@@ -354,14 +483,31 @@ def affinity_prompt(
 
 
 def hurt(judged: Judged | None) -> float:
-    """How much a turn, as `judged` (None if it was not), took off her affinity, for her
-    hanging up or ending the conversation: what its step lowers it by, before it is held at the lowest; nothing if it
-    raises it, or was not judged."""
-    return 0.0 if judged is None else max(-judged.step, 0.0)
+    """How much a turn, as `judged` (None if it was not), hurt her, for her warning, hanging
+    up or ending the conversation: by `OUT_OF_LINE_HURT` out of line, else by its level's
+    `LEVEL_HURTS` and, in her days, `INCONSIDERATE_HURT` more for being inconsiderate;
+    nothing if it was not judged."""
+    if judged is None:
+        return 0.0
+    if judged.out_of_line:
+        return OUT_OF_LINE_HURT
+    inconsiderate = judged.days is not None and judged.considerate == INCONSIDERATE
+    return LEVEL_HURTS[judged.level] + (INCONSIDERATE_HURT if inconsiderate else 0.0)
+
+
+def _fed_up_at(judged: Judged) -> float:
+    """How much the latest turns may hurt her before she parts with the user, by where she
+    is as the turn `judged` is taken."""
+    return FED_UP_AT if judged.days is None else HER_DAYS_FED_UP_AT
+
+
+def _warns_at(judged: Judged) -> float:
+    """How much the latest turns may hurt her before she warns the user, likewise."""
+    return WARNS_AT if judged.days is None else HER_DAYS_WARNS_AT
 
 
 def _lately(hurts: Sequence[float]) -> float:
-    """How much the latest turns of `hurts`, as many as are weighed, took off her affinity."""
+    """How much the latest turns of `hurts`, as many as are weighed, hurt her."""
     return sum(hurts[-FED_UP_TURNS:])
 
 
@@ -380,7 +526,7 @@ def ends(
         return "cooldown"
     if judged.out_of_line and out_of_line_before + 1 >= OUT_OF_LINE_PER_CALL:
         return "out_of_line"
-    if _lately([*hurt_before, hurt(judged)]) >= FED_UP_AT:
+    if _lately([*hurt_before, hurt(judged)]) >= _fed_up_at(judged):
         return "fed_up"
     return None
 
@@ -389,11 +535,13 @@ def warns(
     judged: Judged | None, cools: bool, out_of_line_before: int, hurt_before: Sequence[float]
 ) -> bool:
     """Whether she warns the user she will hang up, or not want to talk, should it go on,
-    after a turn, as for `ends`: the turn has what the latest turns took off her affinity get
-    to `WARNS_AT`, from below, and she does not part with the user after it."""
+    after a turn, as for `ends`: the turn has how much the latest turns hurt her get to
+    `WARNS_AT`, from below (`HER_DAYS_WARNS_AT` in her days), and she does not part with the
+    user after it."""
     if judged is None or cools or ends(judged, cools, out_of_line_before, hurt_before):
         return False
-    return _lately(hurt_before) < WARNS_AT <= _lately([*hurt_before, hurt(judged)])
+    warns_at = _warns_at(judged)
+    return _lately(hurt_before) < warns_at <= _lately([*hurt_before, hurt(judged)])
 
 
 @dataclass(frozen=True)
@@ -409,19 +557,22 @@ class Change:
     thawed: bool = False
 
 
-def _gift_step(rarity: Rarity, liked: bool, cooling: bool) -> float:
-    """How much a gift of `rarity` raises affinity: more if she `liked` it, no more than
-    `COOLDOWN_GIFT_STEP` while `cooling`."""
-    step = GIFT_STEPS[rarity] + (LIKED_GIFT_STEP if liked else 0.0)
+def _gift_step(rarity: Rarity, liked: bool, warmed: bool, cooling: bool) -> float:
+    """How much a gift of `rarity` raises affinity: more if she `liked` it, more again if it
+    `warmed` her, and `COOLDOWN_GIFT_STEP` whatever it is while `cooling`."""
+    step = (
+        GIFT_STEPS[rarity] + (LIKED_GIFT_STEP if liked else 0.0)
+        + (WARM_GIFT_STEP if warmed else 0.0)
+    )
     return min(step, COOLDOWN_GIFT_STEP) if cooling else step
 
 
 class Affinities:
     """Every user's affinity with every character, kept in the database, next to the users
     it belongs to. What changes it is a body of the write task it is changed in, with what
-    changed it (`change`, `receive_gift`, `reset`): given that task's connection, so that it
-    changes with the rest or not at all, and told of by what it returns, never to a
-    listener."""
+    changed it (`change`, `receive_gift`, `job_done`, `visit_done`, `reset`): given that
+    task's connection, so that it changes with the rest or not at all, and told of by what it
+    returns, never to a listener."""
 
     def __init__(self, db: Database, clock: Clock, is_on: Callable[[], bool]) -> None:
         """`is_on` tells whether affinity is on now (the live configuration's)."""
@@ -472,16 +623,20 @@ class Affinities:
         """Change the user's affinity with the character as the turn `judged` says, through
         `db`, in the transaction the turn is recorded in: how it changed (None for not at
         all), a cooldown begun with it among that, and the affinity left, with when the
-        cooldown it is in ends. The day's gains are counted on the day it is (`day_of`)."""
+        cooldown it is in ends. The day's gains are counted on the day it is (`day_of`), the
+        turns' and being considerate's apart."""
         now = self._clock()
-        before, gained, gained_on = _row(db, user_id, character_id, now)
+        before, gained, considerate, gained_on = _row(db, user_id, character_id, now)
         today = day_of(now).isoformat()
         gained_today = gained if gained_on == today else 0.0
-        step = judged.step
-        if step > 0:
-            step = min(step, max(GAINS_PER_DAY - gained_today, 0.0))
-        after = before.stepped(step)
+        considerate_today = considerate if gained_on == today else 0.0
+        step = _limited(judged.step, GAINS_PER_DAY - gained_today)
+        more = _limited(judged.considerate_step, CONSIDERATE_GAINS_PER_DAY - considerate_today)
+        after = before.stepped(step + more)
         value = after.value
+        # What it rose by counts towards the turns' gains first, then being considerate's.
+        rose = max(value - before.value, 0.0)
+        rose_by_step = min(max(step, 0.0), rose)
         change = None
         if value != before.value:
             change = Change(
@@ -492,11 +647,12 @@ class Affinities:
             )
         db.execute(
             "INSERT OR REPLACE INTO affinities (user_id, character_id, value,"
-            " updated_at, cooling, gained_today, gained_on)"
-            " VALUES (?, ?, ?, ?, ?, ?, ?)",
+            " updated_at, cooling, gained_today, gained_on, considerate_today)"
+            " VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
             (
                 user_id, character_id, value, now.isoformat(), int(after.cooling),
-                gained_today + max(value - before.value, 0.0), today,
+                gained_today + rose_by_step, today,
+                considerate_today + min(max(more, 0.0), rose - rose_by_step),
             ),
         )
         return change, Status(after.tier, after.cooldown_until)
@@ -508,20 +664,62 @@ class Affinities:
         character_id: str,
         rarity: Rarity,
         liked: bool,
+        warmed: bool = False,
     ) -> tuple[Change | None, Status]:
         """Raise the user's affinity with the character for a gift of `rarity` she `liked`
-        or not, through `db`, in the transaction the gift is recorded in: how it changed
-        (None for no change to show), and the affinity left. No day's limit holds gifts, nor
-        do they count towards it. In a cooldown, what it is raised to is when it ends,
-        sooner; there is a change to show only once it ends."""
-        now = self._clock()
-        before = _row(db, user_id, character_id, now)[0]
-        after = before.stepped(_gift_step(rarity, liked, before.cooling))
-        after = Affinity(after.value, now, after.cooling and after.value < THAW)
+        or not, warm and given in her days (`warmed`) or not, through `db`, in the
+        transaction the gift is recorded in: how it changed (None for no change to show), and
+        the affinity left. No day's limit holds gifts, nor do they count towards it. In a
+        cooldown, what it is raised to is when it ends, sooner; there is a change to show
+        only once it ends."""
+        before, after = self._raise(
+            db, user_id, character_id, lambda cooling: _gift_step(rarity, liked, warmed, cooling)
+        )
         thawed = before.cooling and not after.cooling
         change = None
         if thawed or (not after.cooling and after.value != before.value):
             change = Change(True, after.tier != before.tier, after.tier, False, thawed)
+        return change, Status(after.tier, after.cooldown_until)
+
+    def job_done(self, db: sqlite3.Connection, user_id: str, character_id: str) -> None:
+        """Raise the user's affinity with the character for a job of hers in their schedule
+        being done (GLOSSARY.md「日程」), through `db`, in the transaction it is counted in: by
+        `JOB_DONE_STEP`, in a cooldown too, as a gift does, but told of to no one."""
+        self._raise(db, user_id, character_id, lambda _: JOB_DONE_STEP)
+
+    def visit_done(
+        self,
+        db: sqlite3.Connection,
+        user_id: str,
+        character_id: str,
+        served: Sequence[DrinkServed],
+    ) -> bool:
+        """Raise the user's affinity with the character for the day's first visit to the bar
+        done (GLOSSARY.md「光顾」), having been `served` those drinks, through `db`, in the
+        transaction the visit is written down in: by `SERVED_STEPS` averaged, in a cooldown too, as a job
+        done does. Whether it rose: not if it was as high as it goes."""
+        steps = [
+            RIGHT_WITH_NO_BEST_STEP if d.how_well == "right" and not d.has_best
+            else SERVED_STEPS[d.how_well]
+            for d in served
+        ]
+        before, after = self._raise(db, user_id, character_id, lambda _: sum(steps) / len(steps))
+        return after.value > before.value
+
+    def _raise(
+        self,
+        db: sqlite3.Connection,
+        user_id: str,
+        character_id: str,
+        step: Callable[[bool], float],
+    ) -> tuple[Affinity, Affinity]:
+        """Raise the user's affinity with the character by `step`, given whether she is
+        cooling, through `db`, beyond the day's limit and out of a cooldown at the thaw line,
+        as a gift does (`receive_gift`): as it was, and as it is now."""
+        now = self._clock()
+        before = _row(db, user_id, character_id, now)[0]
+        after = before.stepped(step(before.cooling))
+        after = Affinity(after.value, now, after.cooling and after.value < THAW)
         db.execute(
             "INSERT INTO affinities (user_id, character_id, value, updated_at, cooling)"
             " VALUES (?, ?, ?, ?, ?) ON CONFLICT (user_id, character_id) DO UPDATE SET"
@@ -529,7 +727,7 @@ class Affinities:
             " cooling = excluded.cooling",
             (user_id, character_id, after.value, now.isoformat(), int(after.cooling)),
         )
-        return change, Status(after.tier, after.cooldown_until)
+        return before, after
 
     def reset(
         self, db: sqlite3.Connection, user_id: str, character_ids: Iterable[str]
@@ -563,25 +761,40 @@ class Affinities:
         self, db: sqlite3.Connection, user_id: str, character_id: str, judged: Judged
     ) -> bool:
         affinity = _row(db, user_id, character_id, self._clock())[0]
-        return affinity.stepped(judged.step).cooling and not affinity.cooling
+        return affinity.stepped(judged.step + judged.considerate_step).cooling and not affinity.cooling
+
+
+def _limited(step: float, left: float) -> float:
+    """`step`, if it raises it, by no more than what is `left` of the day's gains."""
+    if step <= 0:
+        return step
+    # Rounded, lest what the steps' fractions leave of the day's gains be a sliver.
+    return min(step, max(round(left, 9), 0.0))
 
 
 def _open(db: sqlite3.Connection) -> None:
     db.executescript(_SCHEMA)
+    # A table made before being considerate was counted lacks what it raised it by.
+    columns = {row[1] for row in db.execute("PRAGMA table_info(affinities)")}
+    if "considerate_today" not in columns:
+        db.execute(
+            "ALTER TABLE affinities ADD COLUMN considerate_today REAL NOT NULL DEFAULT 0"
+        )
 
 
 def _row(
     db: sqlite3.Connection, user_id: str, character_id: str, now: datetime
-) -> tuple[Affinity, float, str | None]:
-    """As it is at `now`, having recovered since it was kept, and what turns have raised it
-    on the day they last did, and that day (None if never); read through `db`."""
+) -> tuple[Affinity, float, float, str | None]:
+    """As it is at `now`, having recovered since it was kept, what turns and what being
+    considerate have raised it by on the day they last did, and that day (None if never);
+    read through `db`."""
     row = db.execute(
-        "SELECT value, updated_at, cooling, gained_today, gained_on FROM affinities"
-        " WHERE user_id = ? AND character_id = ?",
+        "SELECT value, updated_at, cooling, gained_today, considerate_today, gained_on"
+        " FROM affinities WHERE user_id = ? AND character_id = ?",
         (user_id, character_id),
     ).fetchone()
     if row is None:
-        return Affinity(NORMAL, now), 0.0, None
-    value, updated_at, cooling, gained, gained_on = row
+        return Affinity(NORMAL, now), 0.0, 0.0, None
+    value, updated_at, cooling, gained, considerate, gained_on = row
     kept = Affinity(value, datetime.fromisoformat(updated_at), bool(cooling))
-    return kept.recovered(now), gained, gained_on
+    return kept.recovered(now), gained, considerate, gained_on

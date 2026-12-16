@@ -32,10 +32,46 @@ export const zh = {
     conversations: "对话",
     /** 「对话」图标上有点时读屏读的名字：列表里有一行有没看过的搭话。 */
     conversationsUnseen: "对话，有没看过的搭话",
+    moments: "朋友圈",
+    /** 「朋友圈」图标上有点时读屏读的名字：上次打开以后露出了新动态或她的回复。 */
+    momentsUnseen: "朋友圈，有新动态",
     gifts: "礼物",
     /** 「礼物」图标上有点时读屏读的名字：有新到的抽奖次数。 */
     giftsRewarded: "礼物，有新到的抽奖次数",
     settings: "设置",
+  },
+  /** 朋友圈页（GLOSSARY.md「朋友圈」，DESIGN.md「朋友圈页」）。 */
+  moments: {
+    title: "朋友圈",
+    empty: "还没有动态",
+    /** 时间线一行的时间（lib/moments 的 `postedText`）。 */
+    justNow: "刚刚",
+    minutesAgo: (n: number) => `${n} 分钟前`,
+    hoursAgo: (n: number) => `${n} 小时前`,
+    yesterday: "昨天",
+    daysAgo: (n: number) => `${n} 天前`,
+    /** 天气图标读屏读的档位名。 */
+    weather: { clear: "晴", cloudy: "多云", overcast: "阴", fog: "雾", rain: "雨", snow: "雪", thunder: "雷雨" },
+    /** 一条动态下面那一块：赞的人之间的分隔，心形读屏读的名字，评论里名字和日语之间。 */
+    likersSeparator: "，",
+    likedBy: "赞",
+    commentedBy: (name: string) => `${name}：`,
+    /** 赞的一行和评论区里制作人自己的名字；她回他的评论打头。 */
+    producer: "制作人",
+    repliedBy: (name: string) => `${name} 回复 制作人：`,
+    /** 行尾「⋯」：读屏读的按钮名和里面的几项。 */
+    actions: { open: "赞或评论", like: "赞", unlike: "取消赞", comment: "评论", uncomment: "删除评论" },
+    /** 「删除评论」先确认：她的回复会一起删。 */
+    uncomment: { title: "删除评论？", description: "她的回复也会一起删掉。", confirm: "删除" },
+    /** 评论输入：输入框读屏读的名字、占位、发送键，几个字（超了才显示）。 */
+    commentBox: {
+      label: "评论",
+      placeholder: (name: string) => `评论${name}的动态`,
+      send: "发送",
+      count: (n: number, most: number) => `${n}/${most}`,
+    },
+    /** 配图的缩略图：读屏读的按钮名、图的替代文字，放大后弹窗的名字。 */
+    picture: { open: "放大配图", alt: "她的配图", viewer: "配图" },
   },
   /** 落地页的链接贴到聊天软件、社交网站时预览卡片上的文字（Open Graph、Twitter 卡片）。页面上不显示，不进字体子集。 */
   share: {
@@ -568,6 +604,7 @@ export const zh = {
       stats: "统计",
       call: "通话",
       "reach-outs": "搭话",
+      moments: "朋友圈",
       appearance: "外观",
       "own-keys": "自带密钥",
       "sign-in": "登录与数据",
@@ -585,8 +622,9 @@ export const zh = {
       phoneTextureOff: "电话质感关",
       scspAvatarsOn: "SCSP 头像开",
       scspAvatarsOff: "SCSP 头像关",
-      reachOutsOn: "开",
-      reachOutsOff: "关",
+      /** 搭话、朋友圈这类只有一个开关的。 */
+      switchOn: "开",
+      switchOff: "关",
       ownKeysNone: "全部用部署者的服务",
       ownKeys: (services: string) => `已填 ${services}`,
     },
@@ -700,6 +738,9 @@ export const zh = {
     },
     reachOuts: {
       on: "她们会主动搭话",
+    },
+    moments: {
+      on: "她们会发朋友圈",
     },
     appearance: {
       scspAvatars: "SCSP 头像",
@@ -1108,6 +1149,18 @@ export const zh = {
         title: "搭话",
         tiles: { succeeded: "成功", failed: "失败", answered: "被回了" },
       },
+      /** 「用量」里的「朋友圈」一小节：范围内发了几条、失败几次、回评论几次、失败几次（写下时评论已删的不算失败）；
+       * 近 30 天露出的动态里制作人赞过或评论过的占比，不跟时间范围走。 */
+      moments: {
+        title: "朋友圈",
+        tiles: {
+          posted: "发了",
+          posts_failed: "发失败",
+          replied: "回评论",
+          replies_failed: "回失败",
+          liked_or_commented: "近 30 天制作人赞或评论过",
+        },
+      },
       /** 「好感度」里的「每日任务和成就」一小节：范围内每一项各做完几次，解锁了几个成就阶段、发出几次抽奖、几张重置卡。 */
       tasksAndAchievements: {
         title: "每日任务和成就",
@@ -1385,6 +1438,10 @@ export const zh = {
           title: "搭话",
           hint: "打开后，用户一阵子没来，角色会在当前对话里先说几句。用的是部署者的对话模型，花费由部署者出，自带 LLM 的用户也一样。保存后下一分钟起生效。",
         },
+        moments: {
+          title: "朋友圈",
+          hint: "打开后，和用户聊过的角色会在他的朋友圈里发动态。用的是部署者的对话模型，花费由部署者出，自带 LLM 的用户也一样。保存后下一分钟起生效。",
+        },
         qweather: {
           title: "和风天气",
           hint: "配好后，用户可以在制作人档案里设所在城市，角色在对话里知道那边的天气和预警；没配时只知道东京的天气。用 JWT 认证，五项都要填。保存前按坐标找一次北京来检查。",
@@ -1446,11 +1503,20 @@ export const zh = {
         api_format: "接口形式",
         concurrency: "同时生成几张",
         style: "画风",
+        per_day: "每位用户每天最多几条",
+        map: "地图",
+        replies_per_day: "每位用户每天她最多回几条评论",
       } as Record<string, string>,
       /** 只在某一项里换个叫法的字段：对话模型的思考强度只管文字对话。 */
       itemFields: {
         chat_llm: { reasoning_effort: "文字的思考强度" },
         reach_outs: { enabled: "搭话", per_day: "每位用户每天最多几次" },
+        moments: {
+          enabled: "朋友圈",
+          per_day: "每位用户每天最多几条",
+          map: "地图",
+          replies_per_day: "每位用户每天她最多回几条评论",
+        },
         qweather: {
           host: "API Host",
           developer_id: "开发者 ID",
@@ -1539,6 +1605,7 @@ export const zh = {
         cloudflare: "Cloudflare Workers AI",
       } as Record<string, string>,
       regions: { beijing: "北京", singapore: "新加坡" } as Record<string, string>,
+      mapSites: { osm: "OpenStreetMap", google: "Google Maps", amap: "高德地图" } as Record<string, string>,
       imageFormats: { novelai: "NovelAI 官方格式", openai: "OpenAI 图像格式" } as Record<string, string>,
       imageModels: {
         "nai-diffusion-5-curated": "V5 Curated",
