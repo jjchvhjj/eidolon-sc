@@ -30,6 +30,7 @@ from tests.test_conversation_events import hang_up, record
 from tests.test_conversation_titles import TITLE, answering
 from tests.test_data_package import (
     EMPTY_PROFILE,
+    NO_CITY,
     MANIFEST,
     NOTHING_ELSE,
     PACKAGED_PROFILE,
@@ -440,7 +441,7 @@ async def test_an_import_failing_halfway_leaves_nothing_behind(
         await import_package(client, package, "conversations,memories,profile")
 
     assert await hers(client) == []
-    assert (await client.get("/api/profile")).json() == EMPTY_PROFILE
+    assert (await client.get("/api/profile")).json() == {**EMPTY_PROFILE, **NO_CITY}
     assert await memories(client) == []
     monkeypatch.undo()
     for _ in range(3):  # nor did it count as one of today's

@@ -30,6 +30,7 @@ export type ItemName =
   | "limits"
   | "affinity"
   | "reach_outs"
+  | "qweather"
   | "proxy"
   | "service_status";
 
@@ -72,7 +73,7 @@ export function isAvailable(item: ConfigItem | UnavailableItem): item is ConfigI
 }
 
 /** The page's tabs, in order. */
-export const CONFIG_TABS = ["models", "voice", "image", "network", "status", "limits", "sponsor", "prices", "read_only"] as const;
+export const CONFIG_TABS = ["models", "voice", "image", "weather", "network", "status", "limits", "sponsor", "prices", "read_only"] as const;
 
 export type ConfigTab = (typeof CONFIG_TABS)[number];
 
@@ -83,6 +84,7 @@ export const TAB_ITEMS: Record<ConfigTab, ItemName[]> = {
   models: ["chat_llm", "memory_llm", "judge", "judge_thresholds", "rerank"],
   voice: ["tts", "stt"],
   image: ["image"],
+  weather: ["qweather"],
   network: ["proxy"],
   status: ["service_status"],
   limits: ["limits", "affinity", "reach_outs"],
@@ -333,6 +335,20 @@ export const ITEM_SPECS: Record<ItemName, ItemSpec> = {
       { name: "per_day", kind: "positive" },
     ],
     tried: false,
+  },
+  // 和风天气（GLOSSARY.md「制作人档案」）：找制作人的城市、查那边的预警用的账号，JWT 认证的五样都要填。
+  // 保存前按坐标反查一次北京。
+  qweather: {
+    rows: ["host", "developer_id", "project_id", "key_id", "private_key"],
+    secrets: ["private_key"],
+    form: [
+      { name: "host", kind: "text" },
+      { name: "developer_id", kind: "text" },
+      { name: "project_id", kind: "text" },
+      { name: "key_id", kind: "text" },
+      { name: "private_key", kind: "secret" },
+    ],
+    tried: true,
   },
   // 网络代理（GLOSSARY.md「网络代理」）：总开关、地址、密码，每项服务一个开关。保存前把换了路线的服务连一遍。
   proxy: {

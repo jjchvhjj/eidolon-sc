@@ -53,6 +53,7 @@ from eidolon.data_package import DataPackages
 from eidolon.embedding import EMBEDDING_TIMEOUT, Embedder, open_embedder
 from eidolon.engine import ConversationEngine
 from eidolon.identity import IdentityProvider, ProviderName, open_identity_providers
+from eidolon.her_weather import HerWeather
 from eidolon.image_generation import GENERATION_TIMEOUT
 from eidolon.live_config import LiveConfig, Reach
 from eidolon.memory import Memories
@@ -79,6 +80,7 @@ from eidolon.sponsor import Sponsor
 from eidolon.store import Store
 from eidolon.titles import Titles
 from eidolon.usage import UsageLimiter
+from eidolon.weather import Weathers
 from eidolon.world import World, load_world, world_path
 
 log = logging.getLogger(__name__)
@@ -208,6 +210,8 @@ def build(
     backup_transport: httpx.AsyncBaseTransport | None = None,
     image_transport: httpx.AsyncBaseTransport | None = None,
     fish_transport: httpx.AsyncBaseTransport | None = None,
+    weather_transport: httpx.AsyncBaseTransport | None = None,
+    qweather_transport: httpx.AsyncBaseTransport | None = None,
     random: Random | None = None,
     reach: Reach | None = None,
 ) -> Backend:
@@ -268,6 +272,7 @@ def build(
     config = LiveConfig(
         settings, clients or ProviderClients(routes), clock, db=database, activity=activity,
         speech=speech, routes=routes, image_client=image_client,
+        qweather_transport=qweather_transport,
         **({"reach": reach} if reach is not None else {}),
     )
     closers.append(config.aclose)
@@ -369,10 +374,12 @@ def build(
         random or secure_random,
     )
     happenings = Happenings(database, clock, lambda: config.affinity_on, gifts, activity)
+    weathers = Weathers(clock, weather_transport)
+    closers.append(weathers.aclose)
     engine = ConversationEngine(
         database, store, characters, gift_catalog, memories, titles, clock, retrieval,
         lambda: config.history_turns, world, affinities, config.affinity_judge(), photos,
-        happenings,
+        happenings, HerWeather(weathers, config.qweather),
     )
     own_keys = OwnKeys(
         own_llm_service, config, activity, speech, exempting=lambda: config.exempting_keys,

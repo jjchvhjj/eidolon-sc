@@ -127,6 +127,7 @@ from eidolon.data_access import Database
 from eidolon.gift_catalog import Gift
 from eidolon.happenings import Happenings, Rewarded
 from eidolon.judge import JudgeError
+from eidolon.her_weather import HerWeather, KnownWeather, weather_lines
 from eidolon.llm import ChatLLM, ChatMessage, Reasoning, Tool, ToolCall, TurnLLMs
 from eidolon.memory import Memories, last_turn_query
 from eidolon.own_keys import OwnKeyFailed
@@ -235,6 +236,8 @@ class InCall:
 
     out_of_line: int = 0
     hurts: tuple[float, ...] = ()
+    connected_at: datetime | None = None
+    """When the call connected, as the clock told: they were last in touch before it."""
 
 
 @dataclass(frozen=True)
@@ -389,6 +392,7 @@ class _BeforeAsking:
     affinity: Status | None
     eligibility: Eligibility | None
     profile: ProducerProfile
+    last_apart: datetime | None = None
 
 
 @dataclass
@@ -545,6 +549,7 @@ class ConversationEngine:
         affinity_judge: AffinityJudge | None = None,
         photos: Photos | None = None,
         happenings: Happenings | None = None,
+        her_weather: HerWeather | None = None,
     ) -> None:
         """Without `retrieval`, turns carry no story or character facts and find no
         memories. Each turn reads only the conversation's latest turns, as many as
@@ -569,6 +574,7 @@ class ConversationEngine:
         self._affinity_judge = affinity_judge
         self._photos = photos
         self._happenings = happenings
+        self._her_weather = her_weather
         self._ended_listeners: list[Callable[[str, EndsFor], None]] = []
         self._cooled_listeners: list[Callable[[str, str, datetime], None]] = []
 
@@ -640,7 +646,7 @@ class ConversationEngine:
         # The database is read and written on threads all through the turn: waiting on it
         # on the event loop would keep everyone's calls on it from going on meanwhile.
         read = await self._db.read(
-            self._before_turn, conversation, in_call is not None, photo.own, self._affinity_on
+            self._before_turn, conversation, in_call, photo.own, self._affinity_on
         )
         if read.ended:
             yield TurnRejected(ENDED)
@@ -648,6 +654,13 @@ class ConversationEngine:
         character, record, last_contact, affinity, eligibility, profile = (
             read.character, read.record, read.last_contact, read.affinity, read.eligibility,
             read.profile,
+        )
+        # Fetched as she is retrieved for, and waited on only then.
+        weather = (
+            asyncio.ensure_future(
+                self._her_weather.known(profile.city, self._clock(), read.last_apart)
+            )
+            if self._her_weather is not None else None
         )
         # Said after reading the record, so an event this turn's prompt does not tell of
         # comes before the turn, and is told of with its words from the next turn on.
@@ -679,9 +692,12 @@ class ConversationEngine:
                 await judged_apart if judged_apart is not None
                 else (retrieved.judged, retrieved.photo)
             )
+            known_weather = await weather if weather is not None else None
         finally:
             if judged_apart is not None and not judged_apart.done():
                 judged_apart.cancel()
+            if weather is not None and not weather.done():
+                weather.cancel()
         now = self._clock()
         cools = await self._cools(conversation, judged)
         if in_call is not None:
@@ -712,14 +728,17 @@ class ConversationEngine:
             if eligibility is not None else None
         )
         about_photo = CANNOT_SEND if eligibility is None else photo_asked and photo_asked.prompt
+        now_section = now_prompt(
+            profile, now, timezone, "in_call" if in_call is not None else "typing",
+            affinity_lines, last_contact,
+        )
+        if known_weather is not None:
+            now_section = "\n".join([now_section, *weather_lines(known_weather)])
         prompt = self._prompt(
             character, world_prompt, producer_prompt(profile),
             chat_history(messages, turns), narrations(record, self._gift_catalog, timezone),
             [
-                now_prompt(
-                    profile, now, timezone, "in_call" if in_call is not None else "typing",
-                    affinity_lines, last_contact,
-                ),
+                now_section,
                 *([about_photo] if about_photo else []),
             ],
             [p for p in (retrieved.memories_prompt, retrieved.prompt) if p],
@@ -847,6 +866,10 @@ class ConversationEngine:
         messages = [entry for entry in record if isinstance(entry, Message)]
         timezone = effective_timezone(profile, None)
         now = self._clock()
+        known_weather = (
+            await self._her_weather.known(profile.city, now, last_contact)
+            if self._her_weather is not None else None
+        )
         world_prompt = (
             self._world.prompt(character.name, local_date(now, timezone)) if self._world else None
         )
@@ -859,11 +882,14 @@ class ConversationEngine:
             character, world_prompt, producer_prompt(profile),
             chat_history(messages, self._history_turns()), told,
             [
-                now_prompt(
-                    profile, now, timezone, "apart",
-                    affinity_prompt(affinity.tier, None) if affinity is not None else [],
-                    last_contact,
-                ),
+                "\n".join([
+                    now_prompt(
+                        profile, now, timezone, "apart",
+                        affinity_prompt(affinity.tier, None) if affinity is not None else [],
+                        last_contact,
+                    ),
+                    *(weather_lines(known_weather) if known_weather is not None else []),
+                ]),
             ],
             [*([memories] if memories else []), REACH_OUT_RULES],
             WANTS_TO_REACH_OUT, voiced_by,
@@ -886,7 +912,7 @@ class ConversationEngine:
         self,
         db: sqlite3.Connection,
         conversation: Conversation,
-        in_call: bool,
+        in_call: InCall | None,
         own_image: ImageSettings | None,
         affinity_on: bool,
     ) -> _BeforeAsking:
@@ -894,8 +920,9 @@ class ConversationEngine:
         read: `in_call` if it is taken in one, bringing the user's `own_image` generation if
         any, her affinity if `affinity_on`."""
         return self._read_before_asking(
-            db, conversation, in_call=in_call, own_image=own_image, sends_photo=True,
-            affinity_on=affinity_on,
+            db, conversation, in_call=in_call is not None, own_image=own_image,
+            sends_photo=True, affinity_on=affinity_on,
+            connected_at=in_call.connected_at if in_call is not None else None,
         )
 
     def _before_reaching_out(
@@ -917,21 +944,29 @@ class ConversationEngine:
         own_image: ImageSettings | None,
         sends_photo: bool,
         affinity_on: bool,
+        connected_at: datetime | None = None,
     ) -> _BeforeAsking:
         """What a turn or a reach-out in `conversation` reads before she is asked, through
         `db`: what it may send for a photo only if it `sends_photo`, her affinity only if
-        `affinity_on`, as told on the event loop as it was handed in."""
+        `affinity_on`, as told on the event loop as it was handed in; in a call that
+        `connected_at` then, when they were last in touch before it."""
         character = self._characters[conversation.character_id]
+        user_id, character_id = conversation.user_id, conversation.character_id
+        last_contact = None if in_call else read_last_contact(db, user_id, character_id)
+        last_apart = (
+            read_last_contact(db, user_id, character_id, before=connected_at)
+            if in_call and connected_at is not None else last_contact
+        )
         return _BeforeAsking(
             read_ended(db, conversation.id) is not None,
             character,
             read_record(db, conversation.id),
-            None if in_call
-            else read_last_contact(db, conversation.user_id, conversation.character_id),
+            last_contact,
             self._affinity(db, conversation) if affinity_on else None,
             self._photo_eligibility(db, conversation, character, own_image)
             if sends_photo else None,
-            read_profile(db, conversation.user_id),
+            read_profile(db, user_id),
+            last_apart,
         )
 
     def _photo_eligibility(
