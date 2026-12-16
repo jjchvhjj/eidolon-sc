@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import type { Character, Memory } from "@/lib/api";
-import { sourceCharacter, supersededMark } from "@/lib/memories";
+import { filterMemories, sourceCharacter, supersededMark } from "@/lib/memories";
 
 const mano: Character = {
   id: "mano",
@@ -54,5 +54,34 @@ describe("supersededMark", () => {
 
   it("有效的记忆不标", () => {
     expect(supersededMark(memory("mano"))).toBeNull();
+  });
+});
+
+describe("filterMemories", () => {
+  const coffee = memory("mano");
+  const cat: Memory = {
+    ...memory("hiori"),
+    id: 2,
+    text: "制作人养了一只叫小白的猫",
+    source_character_name: null,
+  };
+
+  it("空搜索词返回全部记忆", () => {
+    expect(filterMemories([coffee, cat], "", [mano])).toEqual([coffee, cat]);
+    expect(filterMemories([coffee, cat], "   ", [mano])).toEqual([coffee, cat]);
+  });
+
+  it("按记忆内容筛选，不区分大小写", () => {
+    expect(filterMemories([coffee, cat], "咖啡", [mano])).toEqual([coffee]);
+    expect(filterMemories([{ ...coffee, text: "Producer likes Coffee" }], "COFFEE", [mano])).toHaveLength(1);
+  });
+
+  it("按来源角色的名字筛选", () => {
+    expect(filterMemories([coffee, cat], "真乃", [mano])).toEqual([coffee]);
+    expect(filterMemories([coffee, cat], "已不在", [mano])).toEqual([cat]);
+  });
+
+  it("没有匹配时返回空列表", () => {
+    expect(filterMemories([coffee, cat], "不存在的词", [mano])).toEqual([]);
   });
 });

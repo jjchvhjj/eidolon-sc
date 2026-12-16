@@ -33,6 +33,16 @@ ALBUM_IDOLS = range(1, 29)
 DEFAULT_INTERVAL = 1.0
 """Seconds between requests."""
 _USER_AGENT = "eidolon-sc story and stand sync (weekly, one request a second)"
+_RETRIES = 3
+"""Times a request is tried before the mirror gives up on it."""
+_RETRYABLE = (
+    httpx.RemoteProtocolError,
+    httpx.ReadError,
+    httpx.WriteError,
+    httpx.ConnectError,
+    httpx.ReadTimeout,
+)
+"""What a dropped connection looks like; the next attempt opens a fresh one."""
 
 
 class MirrorError(RuntimeError):
@@ -246,16 +256,24 @@ class Mirror:
             raise MirrorError(f"{path}：API 返回的不是 JSON（{e}）") from e
 
     async def _get(self, url: str, **kwargs: Any) -> httpx.Response:
-        if self._last_request is not None:
-            wait = self._last_request + self._interval - time.monotonic()
-            if wait > 0:
-                await asyncio.sleep(wait)
-        try:
-            return await self._client.get(url, **kwargs)
-        except httpx.HTTPError as e:
-            raise MirrorError(f"无法连接 {url}：{e!r}") from e
-        finally:
-            self._last_request = time.monotonic()
+        # The CDN drops the connection now and then when a lot of files are asked for in a
+        # row (`RemoteProtocolError`); a fresh connection usually gets the same file fine.
+        for attempt in range(_RETRIES):
+            if self._last_request is not None:
+                wait = self._last_request + self._interval - time.monotonic()
+                if wait > 0:
+                    await asyncio.sleep(wait)
+            try:
+                return await self._client.get(url, **kwargs)
+            except _RETRYABLE as e:
+                if attempt == _RETRIES - 1:
+                    raise MirrorError(f"无法连接 {url}：{e!r}") from e
+                await asyncio.sleep(1.5 * (attempt + 1))
+            except httpx.HTTPError as e:
+                raise MirrorError(f"无法连接 {url}：{e!r}") from e
+            finally:
+                self._last_request = time.monotonic()
+        raise AssertionError("unreachable")
 
 
 def _with_slash(path: str | None) -> str | None:

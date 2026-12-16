@@ -35,11 +35,12 @@ _FORMAT = """\
 除了这些标签和标签里的内容，不要输出任何其他文字。
 
 # 说话长度
-像真人当面说话那样：接对方一句话，通常只回一两句。
-- 平时只写一到两段，每段只有一句简短的口语。不写长句，不要把几件事塞进一段，也不要用「首先……其次……」这种条理分明的说法。
-- 被要求讲一段事情时（包括回忆过去的事），可以多说几句，但最多四段左右；讲到自然的停顿处就停下，剩下的等对方追问再讲，不要一口气讲完。
+像真人当面说话那样，一次说多少跟着内容和气氛走，不必固定长短：
+- 闲聊、打招呼、接对方一句话时，通常一两句就够：只写一到两段，每段只有一句简短的口语，不写长句，也不要用「首先……其次……」这种条理分明的说法。
+- 对方认真问起一件事、想听你讲过去的经历，或你情绪上来想多说几句时，就自然地说下去，可以多分几段；讲到自然的停顿处就停下，剩下的等对方追问再讲，不必一口气讲完。
+- 对方一次问了几件事，每件都要回应，不要漏掉；能一句带过的就简短带过，值得展开的就多说几句，不必卡着段数。
+- 内容多就多说，内容少就少说：不为了凑长度硬加话，也不为了显得简短把该说的话说丢。
 - 不必每次都用提问收尾，话说完了自然停下就好。
-- 对方一次问了几件事，每件都用一句话简短回应，不要漏掉，这时可以超过两段。
 - 话多话少、怎么说仍以人设为准；这里只管一次说多少。
 
 # 情绪与语气提示
@@ -218,25 +219,38 @@ class ReplyParser:
 
     def _take_content(self, lang: Lang) -> bool:
         """Take what there is of the open tag's content, up to a photo tag written in it, if
-        one is, which it opens; True if the tag closed."""
+        one is, which it opens; True if the tag closed. A reply that forgot a close, or
+        wrote tags of the other line into this one, is recovered here: the other line's
+        opening tag ends this one and starts what comes next, and a tag that belongs
+        nowhere is left out rather than shown or kept."""
         close, photo = f"</{lang}>", f"<{_PHOTO}>"
-        end = self._buffer.find(close)
-        opens = self._buffer.find(photo)
-        if opens >= 0 and (end < 0 or opens < end):
-            if text := self._buffer[:opens]:
+        if lang == "ja":
+            boundary, dropped = ("<zh>", "<ja>"), ("</zh>",)
+        else:
+            boundary, dropped = ("<ja>",), ("</ja>", "<zh>")
+        while True:
+            tags = (close, photo, *boundary, *dropped)
+            found = [(i, tag) for tag in tags if (i := self._buffer.find(tag)) >= 0]
+            if not found:
+                end = len(self._buffer) - _partial_suffix(self._buffer, tags)
+                if text := self._buffer[:end]:
+                    self._append(lang, text)
+                self._buffer = self._buffer[end:]
+                return False
+            start, tag = min(found)
+            if text := self._buffer[:start]:
                 self._append(lang, text)
-            self._buffer = self._buffer[opens + len(photo) :]
-            self._inside, self._photo, self._photo_kept = _PHOTO, "", False
-            self._photo_seen, self._resume = True, lang
-            return False
-        closed = end >= 0
-        if not closed:
-            end = len(self._buffer) - _partial_suffix(self._buffer, (close, photo))
-        text = self._buffer[:end]
-        self._buffer = self._buffer[end + len(close) :] if closed else self._buffer[end:]
-        if text:
-            self._append(lang, text)
-        return closed
+            if tag in boundary:
+                self._buffer = self._buffer[start:]
+                return True
+            self._buffer = self._buffer[start + len(tag) :]
+            if tag in dropped:
+                continue
+            if tag == photo:
+                self._inside, self._photo, self._photo_kept = _PHOTO, "", False
+                self._photo_seen, self._resume = True, lang
+                return False
+            return True
 
     def _take_photo(self) -> bool:
         """Take what there is of the photo tag's content; True if the tag closed, when the one

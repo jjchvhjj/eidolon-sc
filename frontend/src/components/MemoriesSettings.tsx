@@ -32,9 +32,9 @@ import {
   type Memory,
 } from "@/lib/api";
 import { toFailure, type Failure } from "@/lib/failure";
-import { sourceCharacter, supersededMark } from "@/lib/memories";
+import { filterMemories, sourceCharacter, supersededMark } from "@/lib/memories";
 import { cn } from "@/lib/utils";
-import { TrashIcon } from "@/theme/icons";
+import { SearchIcon, TrashIcon } from "@/theme/icons";
 
 const t = copy.memories;
 
@@ -45,6 +45,7 @@ const t = copy.memories;
  */
 export function MemoriesSettings() {
   const [memories, setMemories] = useState<Memory[] | null>(null);
+  const [query, setQuery] = useState("");
   const [failure, setFailure] = useState<Failure | null>(null);
   const [deleting, setDeleting] = useState<Set<number>>(new Set());
   // 要删的那条。确认框关上时只把 confirmingDelete 置成 false，pendingDelete 留着，关闭动画里的文字不会闪成空白。
@@ -103,6 +104,7 @@ export function MemoriesSettings() {
     try {
       await clearMemories();
       setMemories([]);
+      setQuery("");
       setConfirmingClear(false);
     } catch (e) {
       setFailure(toFailure(e));
@@ -113,6 +115,8 @@ export function MemoriesSettings() {
   }
 
   const hasMemories = !!memories && memories.length > 0;
+  const shown = memories ? filterMemories(memories, query, characters) : [];
+  const searching = query.trim() !== "";
 
   return (
     <SettingsPane
@@ -130,6 +134,25 @@ export function MemoriesSettings() {
 
         {failure && <FailureNotice failure={failure} />}
 
+        {hasMemories && (
+          <div className={cn(PROSE_WIDTH, "flex flex-col gap-2")}>
+            <label className="flex h-9 items-center gap-2 rounded-lg bg-muted px-3 text-muted-foreground has-focus-visible:ring-3 has-focus-visible:ring-ring/50">
+              <SearchIcon aria-hidden className="size-4 shrink-0" />
+              <input
+                type="search"
+                value={query}
+                onChange={(e) => setQuery(e.target.value)}
+                placeholder={t.search}
+                aria-label={t.search}
+                className="min-w-0 flex-1 bg-transparent text-body text-foreground outline-none placeholder:text-muted-foreground"
+              />
+            </label>
+            {searching && memories && (
+              <p className="text-subtitle text-muted-foreground">{t.matching(shown.length, memories.length)}</p>
+            )}
+          </div>
+        )}
+
         {memories === null ? (
           !failure && <p className="text-body text-muted-foreground">{t.loading}</p>
         ) : memories.length === 0 ? (
@@ -138,9 +161,15 @@ export function MemoriesSettings() {
               <EmptyTitle>{t.empty}</EmptyTitle>
             </EmptyHeader>
           </Empty>
+        ) : shown.length === 0 ? (
+          <Empty>
+            <EmptyHeader>
+              <EmptyTitle>{t.noMatch}</EmptyTitle>
+            </EmptyHeader>
+          </Empty>
         ) : (
           <ul className="flex flex-col divide-y">
-            {memories.map((memory) => {
+            {shown.map((memory) => {
               const source = sourceCharacter(memory, characters);
               const name = memory.source_character_name ?? t.goneCharacter;
               const created = new Date(memory.created_at);

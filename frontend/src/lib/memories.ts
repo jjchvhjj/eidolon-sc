@@ -12,3 +12,18 @@ export function sourceCharacter(memory: Memory, characters: readonly Character[]
 export function supersededMark(memory: Memory): string | null {
   return memory.superseded ? copy.memories.superseded : null;
 }
+
+/** 按搜索词筛记忆：匹配记忆内容，也匹配来源角色的名字；空白搜索词不筛。 */
+export function filterMemories(
+  memories: readonly Memory[],
+  query: string,
+  characters: readonly Character[],
+): Memory[] {
+  const q = query.trim().toLowerCase();
+  if (!q) return [...memories];
+  return memories.filter((memory) => {
+    const source = sourceCharacter(memory, characters);
+    const name = memory.source_character_name ?? source?.name ?? copy.memories.goneCharacter;
+    return memory.text.toLowerCase().includes(q) || name.toLowerCase().includes(q);
+  });
+}

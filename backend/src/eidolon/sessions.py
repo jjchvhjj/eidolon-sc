@@ -7,6 +7,7 @@ from the site's own origin (`origin_allowed`). A session lasts `SESSION_LIFETIME
 was last used; each renewal renews the cookie too.
 """
 
+import os
 from collections.abc import Awaitable, Callable
 from typing import TYPE_CHECKING, Annotated
 from urllib.parse import urlsplit
@@ -24,6 +25,16 @@ SESSION_COOKIE = "eidolon_session"
 
 _SAFE_METHODS = {"GET", "HEAD", "OPTIONS"}
 _LOCAL_HOSTS = {"localhost", "127.0.0.1", "::1"}
+
+
+def _extra_hosts() -> set[str]:
+    """经内网穿透/局域网从手机访问时，把这些 host 也当作本机来源（逗号分隔）。
+
+    设 EIDOLON_EXTRA_HOSTS=xxx.trycloudflare.com 或 192.168.1.10 之类，
+    手机浏览器用这个地址打开时登录、发消息才不会被 403 拒绝。默认空 = 和原来一样。
+    """
+    raw = os.environ.get("EIDOLON_EXTRA_HOSTS", "")
+    return {h.strip().lower() for h in raw.split(",") if h.strip()}
 
 
 def set_session_cookie(response: Response, token: str, settings: Settings) -> None:
@@ -54,7 +65,7 @@ def origin_allowed(origin: str | None, signed_in: bool, settings: Settings) -> b
     if settings.domain is not None:
         return origin == settings.public_origin
     parts = urlsplit(origin)
-    return parts.scheme == "http" and parts.hostname in _LOCAL_HOSTS
+    return parts.hostname in (_LOCAL_HOSTS | _extra_hosts())
 
 
 def session_middleware(
