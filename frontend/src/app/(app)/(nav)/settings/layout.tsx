@@ -26,6 +26,7 @@ import {
   RomanceIcon,
   SignInIcon,
   StatsIcon,
+  WorldlinesIcon,
 } from "@/theme/icons";
 
 const t = copy.settings;
@@ -44,6 +45,7 @@ const ICONS = {
   "own-keys": OwnKeysIcon,
   "sign-in": SignInIcon,
   "data-package": DataPackageIcon,
+  worldlines: WorldlinesIcon,
   about: AboutIcon,
 };
 

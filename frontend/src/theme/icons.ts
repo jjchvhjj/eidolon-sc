@@ -25,6 +25,8 @@ export { ImagePlus as AttachImageIcon } from "lucide-react";
 export { Sun as DailyLifeIcon } from "lucide-react";
 // 设置一级的「恋爱模式」。
 export { Heart as RomanceIcon } from "lucide-react";
+// 设置一级的「世界线」。
+export { Layers as WorldlinesIcon } from "lucide-react";
 
 // 看板长列表底下的「展开全部」「收起」。
 export { ChevronDown as ShowMoreIcon, ChevronUp as ShowLessIcon } from "lucide-react";

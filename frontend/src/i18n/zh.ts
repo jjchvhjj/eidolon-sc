@@ -616,6 +616,7 @@ export const zh = {
       "her-view": "她眼中的你",
       "daily-life": "过日子",
       romance: "恋爱模式",
+      worldlines: "世界线",
       stats: "统计",
       call: "通话",
       "reach-outs": "搭话",
@@ -675,6 +676,20 @@ export const zh = {
       switchLabel: (name: string) => `和${name}开启恋爱模式`,
       hint: "只在给她的提示里多一句：你们是恋人。她的性格和别处的设置都不变。",
       loading: "正在读取…",
+    },
+    /** 设置「世界线」：一条线一个存档；新建、改名、切换、归档。 */
+    worldlines: {
+      intro: "世界线：一条线一个有名字的存档。切到另一条，就像重新开始——现在的聊天跟着线走，互不可见。",
+      current: "当前",
+      switchTo: "切到这条",
+      rename: "改名",
+      archive: "归档",
+      save: "保存",
+      create: "新建世界线",
+      newLabel: "新世界线的名字",
+      newPlaceholder: "比如：假如当初没认识她",
+      nameLabel: "世界线的名字",
+      loading: "正在读取世界线…",
     },
     /** 统计（GLOSSARY.md「统计」）。 */
     stats: {

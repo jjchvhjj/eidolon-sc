@@ -42,7 +42,7 @@ describe("一级列表有哪几类", () => {
     expect(settingsGroups({ reachOuts: null, moments: null })).toEqual([
       ["profile", "memories", "her-view", "daily-life", "romance", "stats"],
       ["call", "appearance", "own-keys"],
-      ["sign-in", "data-package"],
+      ["sign-in", "data-package", "worldlines"],
       ["about"],
     ]);
   });

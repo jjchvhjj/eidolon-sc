@@ -33,6 +33,7 @@ from eidolon.call import (
 from eidolon.characters import Character, ScriptedLine, in_idol_order
 from eidolon.config import FishAudioModel
 from eidolon.database import readable
+from eidolon.memory import memory_scope
 from eidolon.engine import ENDED, TurnJudged, shown
 from eidolon.greetings import (
     LANDING_MEMORY_STILL_PATH,
@@ -70,6 +71,7 @@ from eidolon.data_package_api import add_data_package_routes
 from eidolon.admin_users_api import add_admin_user_routes
 from eidolon.admin_config_api import add_admin_config_routes
 from eidolon.admin_judge_api import add_admin_judge_routes
+from eidolon.worldlines_api import add_worldline_routes
 from eidolon.admin_prices_api import add_admin_price_routes
 from eidolon.announcements_api import add_announcement_routes
 from eidolon.gifts_api import add_gift_routes
@@ -439,6 +441,8 @@ def create_app(backend: Backend) -> FastAPI:
         conversation = await store.get_conversation(conversation_id)
         if conversation is None or conversation.user_id != user_id:
             raise HTTPException(404, "对话不存在")
+        if conversation.worldline_id != await backend.worldlines.current(user_id):
+            raise HTTPException(404, "对话不存在")
         if conversation.character_id not in characters:  # removed from the configuration
             raise HTTPException(404, "角色不存在")
         return conversation
@@ -475,6 +479,7 @@ def create_app(backend: Backend) -> FastAPI:
     add_admin_user_routes(app, backend)
     add_admin_config_routes(app, backend)
     add_admin_judge_routes(app, backend)
+    add_worldline_routes(app, backend)
     add_admin_price_routes(app, backend)
     add_announcement_routes(app, backend)
     add_city_routes(app, backend)
@@ -621,6 +626,7 @@ def create_app(backend: Backend) -> FastAPI:
 
     @app.get("/api/memories")
     async def list_memories(user_id: UserId) -> list[dict]:
+        scope = memory_scope(user_id, await backend.worldlines.current(user_id))
         """Newest first, each with the name of the character it was told to and whether
         it has been superseded (ADR-0014)."""
         return [
@@ -633,30 +639,33 @@ def create_app(backend: Backend) -> FastAPI:
                 "superseded": m.superseded_by is not None,
                 "visible_to": m.visible_to,
             }
-            for m in await memory.entries(user_id)
+            for m in await memory.entries(scope)
         ]
 
     @app.delete("/api/memories/{memory_id}", status_code=204)
     async def delete_memory(memory_id: int, user_id: UserId) -> None:
-        if not await memory.delete(user_id, memory_id):
+        scope = memory_scope(user_id, await backend.worldlines.current(user_id))
+        if not await memory.delete(scope, memory_id):
             raise HTTPException(404, "记忆不存在")
 
     @app.delete("/api/memories", status_code=204)
     async def clear_memories(user_id: UserId) -> None:
-        await memory.clear(user_id)
+        scope = memory_scope(user_id, await backend.worldlines.current(user_id))
+        await memory.clear(scope)
 
     @app.patch("/api/memories/{memory_id}")
     async def set_memory_scope(memory_id: int, body: MemoryScope, user_id: UserId) -> dict:
+        scope = memory_scope(user_id, await backend.worldlines.current(user_id))
         """Make the memory shared (visible_to null) or private to the character it was told
         to; nothing else may be private to."""
-        found = next((m for m in await memory.entries(user_id) if m.id == memory_id), None)
+        found = next((m for m in await memory.entries(scope) if m.id == memory_id), None)
         if found is None:
             raise HTTPException(404, "记忆不存在")
         if body.visible_to is not None and body.visible_to != found.source_character_id:
             raise HTTPException(422, "只能对她本人设为私密")
         if body.visible_to is not None and found.source_character_name is None:
             raise HTTPException(422, "这位角色已经不在配置里，不能再设为私密")
-        await memory.set_scope(user_id, memory_id, body.visible_to)
+        await memory.set_scope(scope, memory_id, body.visible_to)
         return {"id": memory_id, "visible_to": body.visible_to}
 
     @app.get("/api/producer-views/{character_id}")
@@ -668,7 +677,7 @@ def create_app(backend: Backend) -> FastAPI:
         lease = backend.config.lease()
         try:
             return await backend.producer_views.get(
-                user_id, character_id, memory, lease.keys.memory_llm
+                memory_scope(user_id, await backend.worldlines.current(user_id)), character_id, memory, lease.keys.memory_llm
             )
         except Exception:
             log.warning(
@@ -689,20 +698,23 @@ def create_app(backend: Backend) -> FastAPI:
         lease = backend.config.lease()
         try:
             await backend.diaries.ensure_today(
-                user_id, character_id, memory, lease.keys.memory_llm
+                memory_scope(user_id, await backend.worldlines.current(user_id)), character_id, memory, lease.keys.memory_llm
             )
         except Exception:
             log.warning("writing the diary for character %s failed", character_id, exc_info=True)
             raise HTTPException(502, "日记没能写出来，请稍后再试") from None
         finally:
             lease.release()
-        return {"enabled": True, "entries": await backend.diaries.recent(user_id, character_id)}
+        return {"enabled": True, "entries": await backend.diaries.recent(memory_scope(user_id, await backend.worldlines.current(user_id)), character_id)}
 
     @app.post("/api/conversations", status_code=201)
     async def create_conversation(body: NewConversation, user_id: UserId) -> dict:
         if body.character_id not in characters:
             raise HTTPException(404, "角色不存在")
-        return asdict(await store.create_conversation(user_id, body.character_id))
+        worldline = await backend.worldlines.current(user_id)
+        return asdict(
+            await store.create_conversation(user_id, body.character_id, worldline)
+        )
 
     @app.get("/api/conversations")
     async def list_conversations(character_id: str, user_id: UserId) -> list[dict]:
@@ -710,7 +722,8 @@ def create_app(backend: Backend) -> FastAPI:
         with its title, null if it has none, the last thing in it, as the conversation list
         shows it, and whether she has ended it. Those being named are waited for a while."""
         await titles.settle(user_id)
-        listed = await store.list_conversations(user_id, character_id)
+        worldline = await backend.worldlines.current(user_id)
+        listed = await store.list_conversations(user_id, character_id, worldline)
         return [
             asdict(c) | {"last_message": last_shown(last), "ended": ended}
             for c, last, ended in listed
@@ -729,7 +742,9 @@ def create_app(backend: Backend) -> FastAPI:
                 "last_message": last_shown(last),
                 "unseen_reach_out": unseen,
             }
-            for c, last, unseen in await store.latest_conversations(user_id)
+            for c, last, unseen in await store.latest_conversations(
+                user_id, await backend.worldlines.current(user_id)
+            )
         ]
 
     @app.delete("/api/conversations/{conversation_id}", status_code=204)

@@ -20,7 +20,7 @@ import { PROVIDER_LABELS, type Provider } from "@/lib/signIn";
 const SETTINGS_GROUPS = [
   ["profile", "memories", "her-view", "daily-life", "romance", "stats"],
   ["call", "reach-outs", "moments", "appearance", "own-keys"],
-  ["sign-in", "data-package"],
+  ["sign-in", "data-package", "worldlines"],
   ["about"],
 ] as const;
 

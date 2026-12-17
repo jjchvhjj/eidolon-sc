@@ -565,6 +565,51 @@ export async function switchRomanceMode(characterId: string, on: boolean): Promi
   );
 }
 
+/** One of the user's worldlines (「世界线」). */
+export type Worldline = {
+  id: string;
+  name: string;
+  created_at: string;
+  archived_at: string | null;
+  is_current: boolean;
+};
+
+export async function getWorldlines(): Promise<Worldline[]> {
+  return (await json<{ worldlines: Worldline[] }>(await api("/api/worldlines"))).worldlines;
+}
+
+export async function createWorldline(name: string): Promise<Worldline> {
+  return json(
+    await api("/api/worldlines", {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({ name }),
+    }),
+  );
+}
+
+export async function renameWorldline(id: string, name: string): Promise<void> {
+  await json(
+    await api(`/api/worldlines/${encodeURIComponent(id)}`, {
+      method: "PUT",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({ name }),
+    }),
+  );
+}
+
+export async function switchWorldline(id: string): Promise<void> {
+  await expectNoContent(
+    await api(`/api/worldlines/${encodeURIComponent(id)}/switch`, { method: "POST" }),
+  );
+}
+
+export async function archiveWorldline(id: string): Promise<void> {
+  await expectNoContent(
+    await api(`/api/worldlines/${encodeURIComponent(id)}/archive`, { method: "POST" }),
+  );
+}
+
 /** Stop signing in with the identity at `provider`; refused for the last one. */
 export async function unlinkSignInMethod(provider: Provider): Promise<void> {
   await expectNoContent(await api(`/api/account/sign-in-methods/${provider}`, { method: "DELETE" }));

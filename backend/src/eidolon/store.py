@@ -187,6 +187,7 @@ CREATE TABLE IF NOT EXISTS banned_identities (
 _CURRENT = (
     "c.rowid = (SELECT n.rowid FROM conversations n"
     " WHERE n.user_id = c.user_id AND n.character_id = c.character_id"
+    " AND n.worldline_id = c.worldline_id"
     " ORDER BY n.created_at DESC, n.rowid DESC LIMIT 1)"
 )
 """That the conversation `c` is its user's current one with its character: their newest."""
@@ -266,6 +267,8 @@ class Conversation:
     title: str | None = None
     """Its title (GLOSSARY.md「对话标题」), as it was when read; None until it is named, if
     ever."""
+    worldline_id: str = "main"
+    """The worldline (「世界线」) it is in; `"main"` for the user's first line."""
 
 
 @dataclass(frozen=True)
@@ -717,8 +720,12 @@ class Store:
     async def save_profile(self, user_id: str, profile: ProducerProfile) -> None:
         await self._db.write(write_profile, user_id, profile)
 
-    async def create_conversation(self, user_id: str, character_id: str) -> Conversation:
-        conversation = Conversation(uuid.uuid4().hex, user_id, character_id, _now())
+    async def create_conversation(
+        self, user_id: str, character_id: str, worldline: str = "main"
+    ) -> Conversation:
+        conversation = Conversation(
+            uuid.uuid4().hex, user_id, character_id, _now(), None, worldline
+        )
         await self._db.write(_insert_conversation, conversation)
         return conversation
 
@@ -731,13 +738,13 @@ class Store:
         return await self._db.read(_conversation, conversation_id)
 
     async def list_conversations(
-        self, user_id: str, character_id: str
+        self, user_id: str, character_id: str, worldline: str = "main"
     ) -> list[tuple[Conversation, Recorded | None, bool]]:
         """The user's conversations with the character, newest first (the first is her
         current one, GLOSSARY.md「当前对话」), each with the last thing in its record as
         `latest_conversations` gives it, and whether she has ended it; for the past
         conversations panel."""
-        return await self._db.read(_list_conversations, user_id, character_id)
+        return await self._db.read(_list_conversations, user_id, character_id, worldline)
 
     async def name_conversation(self, conversation_id: str, title: str) -> None:
         """Give the conversation its title (GLOSSARY.md「对话标题」), unless it has one: it is
@@ -765,13 +772,13 @@ class Store:
         return await self._db.read(_first_records, user_id)
 
     async def latest_conversations(
-        self, user_id: str
+        self, user_id: str, worldline: str = "main"
     ) -> list[tuple[Conversation, Recorded | None, bool]]:
         """Each character's newest conversation with the user, the last thing in its record,
         a message, an event or a reach-out, as `record` orders them (None while it has none),
         and whether it has a reach-out the user has not seen (GLOSSARY.md「没看过的搭话」); for
         the conversation list."""
-        return await self._db.read(_latest_conversations, user_id)
+        return await self._db.read(_latest_conversations, user_id, worldline)
 
     async def finish_photo(
         self, photo_id: str, image: bytes | None, reason: PhotoFailure | None
@@ -922,6 +929,7 @@ def _open(db: sqlite3.Connection) -> None:
     _add_missing_columns(db, "messages", ("hurt",), "REAL")
     _add_missing_columns(db, "messages", ("out_of_line",), "INTEGER")
     _add_missing_columns(db, "conversations", ("title",), "TEXT")
+    _add_missing_columns(db, "conversations", ("worldline_id",), "TEXT NOT NULL DEFAULT 'main'")
     _add_missing_columns(db, "conversation_events", ("gift_id",), "TEXT")
     _add_missing_columns(db, "conversation_events", ("liked",), "INTEGER NOT NULL DEFAULT 0")
     # Whether she has responded to an event is whether she has replied since; never kept.
@@ -1256,30 +1264,33 @@ def _conversation(db: sqlite3.Connection, conversation_id: str) -> Conversation 
     return Conversation(**row) if row else None
 
 
-def _conversations(db: sqlite3.Connection, user_id: str, character_id: str) -> list[Conversation]:
+def _conversations(
+    db: sqlite3.Connection, user_id: str, character_id: str, worldline: str = "main"
+) -> list[Conversation]:
     rows = by_name(db).execute(
         "SELECT * FROM conversations WHERE user_id = ? AND character_id = ?"
+        " AND worldline_id = ?"
         " ORDER BY created_at DESC, rowid DESC",
-        (user_id, character_id),
+        (user_id, character_id, worldline),
     ).fetchall()
     return [Conversation(**row) for row in rows]
 
 
 def _insert_conversation(db: sqlite3.Connection, conversation: Conversation) -> None:
     db.execute(
-        "INSERT INTO conversations (id, user_id, character_id, created_at)"
-        " VALUES (?, ?, ?, ?)",
+        "INSERT INTO conversations (id, user_id, character_id, created_at, worldline_id)"
+        " VALUES (?, ?, ?, ?, ?)",
         (conversation.id, conversation.user_id, conversation.character_id,
-         conversation.created_at),
+         conversation.created_at, conversation.worldline_id),
     )
 
 
 def _list_conversations(
-    db: sqlite3.Connection, user_id: str, character_id: str
+    db: sqlite3.Connection, user_id: str, character_id: str, worldline: str = "main"
 ) -> list[tuple[Conversation, Recorded | None, bool]]:
     return [
         (c, _last(db, c.id), read_ended(db, c.id) is not None)
-        for c in _conversations(db, user_id, character_id)
+        for c in _conversations(db, user_id, character_id, worldline)
     ]
 
 
@@ -1291,7 +1302,9 @@ def _name_conversation(db: sqlite3.Connection, conversation_id: str, title: str)
 
 
 def _delete_conversation(db: sqlite3.Connection, conversation: Conversation) -> None:
-    hers = _conversations(db, conversation.user_id, conversation.character_id)
+    hers = _conversations(
+        db, conversation.user_id, conversation.character_id, conversation.worldline_id
+    )
     if hers[0].id == conversation.id:
         raise IsCurrent()
     delete_conversation_data(db, conversation.id)
@@ -1424,12 +1437,12 @@ def _first_records(db: sqlite3.Connection, user_id: str) -> dict[str, datetime]:
 
 
 def _latest_conversations(
-    db: sqlite3.Connection, user_id: str
+    db: sqlite3.Connection, user_id: str, worldline: str = "main"
 ) -> list[tuple[Conversation, Recorded | None, bool]]:
     rows = by_name(db).execute(
-        "SELECT * FROM conversations WHERE user_id = ?"
+        "SELECT * FROM conversations WHERE user_id = ? AND worldline_id = ?"
         " ORDER BY created_at DESC, rowid DESC",
-        (user_id,),
+        (user_id, worldline),
     ).fetchall()
     newest: dict[str, Conversation] = {}
     for row in rows:

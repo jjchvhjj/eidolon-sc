@@ -43,6 +43,7 @@ from eidolon.daily_life import DailyLife
 from eidolon.diaries import Diaries
 from eidolon.judge_health import JudgeHealth
 from eidolon.romance import Romance
+from eidolon.worldlines import Worldlines
 from eidolon.day_plan import DayPlans
 from eidolon.gift_catalog import Gift, check_liked_gifts, gifts_path, load_gift_catalog
 from eidolon.gifts import Gifts
@@ -178,6 +179,8 @@ class Backend:
     """Her diary (「她的日记」), one entry a day for each character."""
     romance: Romance
     """The user's own switch for romance mode (「恋爱模式」), for each character."""
+    worldlines: Worldlines
+    """The user's parallel worldlines (「世界线」), and which one is in effect."""
     world: World | None = None
     """The world setting; None without its data file."""
     corpus: StoryCorpus | None = None
@@ -439,6 +442,7 @@ def build(
     diaries = Diaries(database, characters, store, clock)
     day_plans = DayPlans(database, characters, daily_life, clock, config.lease)
     romance = Romance(database)
+    worldlines = Worldlines(database, clock)
     her_now = HerNow(
         characters, world, schedules, cycles, affinities,
         RecentMoments(database, clock, lambda: config.moments.enabled),
@@ -517,6 +521,7 @@ def build(
         daily_life=daily_life,
         diaries=diaries,
         romance=romance,
+        worldlines=worldlines,
         world=world,
         corpus=corpus,
         vision=vision,

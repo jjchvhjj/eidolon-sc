@@ -194,6 +194,15 @@ class _Services:
     min_relevance: Callable[[], float]
 
 
+def memory_scope(user_id: str, worldline: str | None) -> str:
+    """The id memories keep the user's by, for a worldline (「世界线」): the user's own id for
+    the main line (or no line), the user's id and the line for any other — so that each
+    line's memories are apart."""
+    if not worldline or worldline == "main":
+        return user_id
+    return f"{user_id}::{worldline}"
+
+
 class Memories:
     """Every user's memories."""
 
@@ -239,8 +248,9 @@ class Memories:
         """Begin a turn of `conversation`, whose user is in `timezone`, once what their
         earlier turns are writing down is written (a while at most). The turn writes down
         with `llm`, held on to with `hold` (see `TurnLLMs.hold_background`) until written."""
-        clearings = self._clearings.get(conversation.user_id, 0)
-        await self._settle(conversation.user_id)
+        scope = memory_scope(conversation.user_id, conversation.worldline_id)
+        clearings = self._clearings.get(scope, 0)
+        await self._settle(scope)
         return MemoryTurn(self, conversation, timezone, clearings, llm, hold)
 
     async def entries(self, user_id: str) -> list[Memory]:
@@ -424,7 +434,8 @@ class Memories:
         None if there are none, or memory is off."""
         if (services := self._services) is None:
             return None
-        user_id, character_id = conversation.user_id, conversation.character_id
+        user_id = memory_scope(conversation.user_id, conversation.worldline_id)
+        character_id = conversation.character_id
         await self._settle(user_id)
         found: list[Memory] = []
         if last_turn is not None:
@@ -518,7 +529,7 @@ class Memories:
             ),
             context=detached(),  # after the turn, not part of it (see `activity`)
         )
-        self._hold(conversation.user_id, task)
+        self._hold(memory_scope(conversation.user_id, conversation.worldline_id), task)
         if release is not None:
             task.add_done_callback(lambda _: release())
 
@@ -546,7 +557,7 @@ class Memories:
         query_vector: Sequence[float] | None,
         now: datetime,
     ) -> None:
-        user_id = conversation.user_id
+        user_id = memory_scope(conversation.user_id, conversation.worldline_id)
         try:
             character = self._characters[conversation.character_id]
             shown = await self._shown(
@@ -629,7 +640,7 @@ class Memories:
         `shown` that still hold; returns the memories that are new. One the user already
         has is left out, or if superseded, holds again and supersedes what it names."""
         added = []
-        user_id = conversation.user_id
+        user_id = memory_scope(conversation.user_id, conversation.worldline_id)
         created_at = now.astimezone(UTC).isoformat()
         for memory in written:
             kept = db.execute(
@@ -700,6 +711,28 @@ class Memories:
         return stored
 
 
+_REBUILD_MEMORIES = """
+CREATE TABLE memories_without_fks (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    user_id TEXT NOT NULL,
+    source_character_id TEXT NOT NULL,
+    conversation_id TEXT,
+    text TEXT NOT NULL,
+    created_at TEXT NOT NULL,
+    superseded_by INTEGER,
+    visible_to TEXT,
+    UNIQUE (user_id, text)
+);
+INSERT INTO memories_without_fks
+    (id, user_id, source_character_id, conversation_id, text, created_at, superseded_by, visible_to)
+    SELECT id, user_id, source_character_id, conversation_id, text, created_at, superseded_by, visible_to
+    FROM memories;
+DROP TABLE memories;
+ALTER TABLE memories_without_fks RENAME TO memories;
+CREATE INDEX IF NOT EXISTS memories_by_conversation ON memories(conversation_id);
+"""
+
+
 def _open(db: sqlite3.Connection) -> None:
     db.executescript(_SCHEMA)
     columns = {row[1] for row in db.execute("PRAGMA table_info(memories)")}
@@ -707,6 +740,13 @@ def _open(db: sqlite3.Connection) -> None:
         db.execute("ALTER TABLE memories ADD COLUMN superseded_by INTEGER")
     if "visible_to" not in columns:  # kept from before private memories: all shared
         db.execute("ALTER TABLE memories ADD COLUMN visible_to TEXT")
+    row = db.execute(
+        "SELECT sql FROM sqlite_master WHERE type = 'table' AND name = 'memories'"
+    ).fetchone()
+    if row is not None and row[0] and "REFERENCES users" in row[0]:
+        # 世界线: memories are kept by a scoped id (the user, or the user and the line), which
+        # is no row in `users`; drop that foreign key once (nothing references `memories`).
+        db.executescript(_REBUILD_MEMORIES)
 
 
 def _delete(db: sqlite3.Connection, user_id: str, memory_id: int) -> bool:
@@ -831,7 +871,8 @@ class MemoryTurn:
         nearest first, for `find`; none if memory is off or the memories not embedded yet
         cannot be."""
         return await self._memories._candidates(
-            self._conversation.user_id, query_vector, self._conversation.character_id
+            memory_scope(self._conversation.user_id, self._conversation.worldline_id),
+            query_vector, self._conversation.character_id
         )
 
     async def find(self, query: str, candidates: Sequence[Memory]) -> str | None:
