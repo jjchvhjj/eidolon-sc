@@ -364,4 +364,26 @@ describe("conversationLog", () => {
       pending: false,
     });
   });
+
+  it("a submitted turn with a picture shows it at once, on its data URL", () => {
+    const log = play([
+      { type: "submitted", text: "看我的猫", at: NOW, image: "data:image/png;base64,AAAA" },
+    ]);
+
+    expect(log.entries[0]).toMatchObject({ kind: "user", image: "data:image/png;base64,AAAA" });
+  });
+
+  it("a recorded message with a picture maps it to the user image URL", () => {
+    const withPicture: Message = {
+      ...message(3, "user", "看我的猫"),
+      image: { id: "img1", media_type: "image/png", description: "一只白色的猫" },
+    };
+    const log = play([{ type: "loaded", messages: [withPicture] }]);
+
+    expect(log.entries[0]).toMatchObject({ kind: "user", image: "/api/user-images/img1" });
+  });
+
+  it("a message without a picture has no image", () => {
+    expect(history.entries[0]).not.toHaveProperty("image");
+  });
 });

@@ -1,4 +1,4 @@
-"""Where her cycle has her today, as the rest of the backend asks it (GLOSSARY.md「周期」):
+﻿"""Where her cycle has her today, as the rest of the backend asks it (GLOSSARY.md「周期」):
 her true cycle (`her_cycle`) on the producer's calendar day, unless the deployment or the
 user has turned cycles off, when it has no part in how she is; and what she is told of it
 in what she is told of now (「此刻」, `cycle_lines`).
@@ -54,13 +54,13 @@ UNSAID = (
 
 ASKED_IN_PERIOD = (
     "制作人直接问到是不是那几天时，照你的性格决定认不认：可以含糊地认下，也可以岔开，"
-    "或者嫌他问得太直接；认的话也用你自己的说法，不说出那个词，也不细讲。"
+    "或者嫌制作人问得太直接；认的话也用你自己的说法，不说出那个词，也不细讲。"
 )
 """What she does in her period, asked straight out."""
 
 ASKED_BEFORE = (
     "那几天还没到，只是快了；制作人直接问到时，照你的性格决定怎么应：可以含糊地说快了，"
-    "也可以岔开，或者嫌他问得太直接；不说出那个词，也不细讲。"
+    "也可以岔开，或者嫌制作人问得太直接；不说出那个词，也不细讲。"
 )
 """What she does before her period, asked straight out."""
 

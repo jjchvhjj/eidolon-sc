@@ -315,7 +315,8 @@ async def test_the_dashboard_counts_naming_as_the_background_models_and_never_sh
     board = await dashboard(admin)
 
     background = health(board, "memory_llm")
-    assert background is not None and (background["calls"], background["errors"]) == (1, 0)
+    # The third turn's naming, and the same day's day plan (「每日行程」) from the same model.
+    assert background is not None and (background["calls"], background["errors"]) == (2, 0)
     assert TITLE not in str(board)
 
 

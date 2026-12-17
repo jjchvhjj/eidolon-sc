@@ -1,6 +1,12 @@
 import { describe, expect, it } from "vitest";
 import type { Character, Memory } from "@/lib/api";
-import { filterMemories, sourceCharacter, supersededMark } from "@/lib/memories";
+import {
+  canMakePrivate,
+  filterMemories,
+  privateMark,
+  sourceCharacter,
+  supersededMark,
+} from "@/lib/memories";
 
 const mano: Character = {
   id: "mano",
@@ -31,6 +37,7 @@ const memory = (source: string, superseded = false): Memory => ({
   source_character_name: source === "mano" ? "櫻木真乃" : null,
   created_at: "2026-09-01T12:00:00Z",
   superseded,
+  visible_to: null,
 });
 
 describe("sourceCharacter", () => {
@@ -54,6 +61,26 @@ describe("supersededMark", () => {
 
   it("有效的记忆不标", () => {
     expect(supersededMark(memory("mano"))).toBeNull();
+  });
+});
+
+describe("privateMark", () => {
+  it("只对来源角色可见的记忆标出「只对 X 可见」", () => {
+    expect(privateMark({ ...memory("mano"), visible_to: "mano" }, [mano])).toBe("只对櫻木真乃可见");
+  });
+
+  it("共享记忆不标", () => {
+    expect(privateMark(memory("mano"), [mano])).toBeNull();
+  });
+});
+
+describe("canMakePrivate", () => {
+  it("来源角色还在配置里时能改成私密", () => {
+    expect(canMakePrivate(memory("mano"))).toBe(true);
+  });
+
+  it("来源角色已不在时不能改成私密", () => {
+    expect(canMakePrivate(memory("hiori"))).toBe(false);
   });
 });
 

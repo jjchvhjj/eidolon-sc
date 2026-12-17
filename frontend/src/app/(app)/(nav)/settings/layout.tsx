@@ -15,6 +15,8 @@ import {
   AboutIcon,
   AppearanceIcon,
   DataPackageIcon,
+  DailyLifeIcon,
+  HerViewIcon,
   MemoriesIcon,
   MomentsIcon,
   OwnKeysIcon,
@@ -30,6 +32,8 @@ const t = copy.settings;
 const ICONS = {
   profile: ProfileIcon,
   memories: MemoriesIcon,
+  "her-view": HerViewIcon,
+  "daily-life": DailyLifeIcon,
   stats: StatsIcon,
   call: PhoneIcon,
   "reach-outs": ReachOutsIcon,

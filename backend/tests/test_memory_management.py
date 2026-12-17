@@ -50,7 +50,7 @@ async def test_lists_every_memory_with_the_character_it_was_told_to(
         (CAT, "mano", "櫻木真乃"),
     ]
     assert all(set(m) == {"id", "text", "source_character_id", "source_character_name",
-                          "created_at", "superseded"} for m in listed)
+                          "created_at", "superseded", "visible_to"} for m in listed)
 
 
 async def test_deleting_a_memory_that_is_gone_is_not_found(make_client: ClientFactory):
@@ -116,3 +116,42 @@ async def test_superseded_memories_are_listed_as_such_until_what_superseded_them
 
     assert (await client.delete(f"/api/memories/{listed[0]['id']}")).status_code == 204
     assert [(m["text"], m["superseded"]) for m in await memories(client)] == [(OSAKA, False)]
+
+
+async def test_making_a_memory_private_to_its_source_character(make_client: ClientFactory):
+    client = memory_client(make_client, FakeLLM(REPLY), CAT)
+    await turn(client, await start_conversation(client, "mano"), "我家的猫叫小白哦")
+    [cat] = await memories(client)
+    assert cat["visible_to"] is None
+
+    res = await client.patch(f"/api/memories/{cat['id']}", json={"visible_to": "mano"})
+    assert res.status_code == 200, res.text
+    assert res.json() == {"id": cat["id"], "visible_to": "mano"}
+
+    [cat] = await memories(client)
+    assert cat["visible_to"] == "mano"
+
+    # Only her source character may be private to.
+    res = await client.patch(f"/api/memories/{cat['id']}", json={"visible_to": "kogane"})
+    assert res.status_code == 422
+    res = await client.patch(f"/api/memories/{cat['id']}", json={"visible_to": None})
+    assert res.status_code == 200
+    [cat] = await memories(client)
+    assert cat["visible_to"] is None
+
+
+async def test_setting_the_scope_of_a_gone_memory_is_not_found(make_client: ClientFactory):
+    client = memory_client(make_client, FakeLLM(REPLY), CAT)
+    await turn(client, await start_conversation(client, "mano"), "我家的猫叫小白哦")
+    [cat] = await memories(client)
+    await client.delete(f"/api/memories/{cat['id']}")
+
+    res = await client.patch(f"/api/memories/{cat['id']}", json={"visible_to": "mano"})
+    assert res.status_code == 404
+
+
+async def test_making_a_memory_private_needs_a_session(make_client: ClientFactory):
+    client = make_client(FakeLLM(), user=None)
+
+    res = await client.patch("/api/memories/1", json={"visible_to": None})
+    assert res.status_code == 401

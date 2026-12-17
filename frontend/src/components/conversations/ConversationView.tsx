@@ -15,6 +15,7 @@ import {
 
 import { UnseenDot } from "@/components/app/AchievementLine";
 import { FailureNotice, SignInButton } from "@/components/app/FailureNotice";
+import { ImageViewer } from "@/components/app/ImageViewer";
 import { MarkedAvatar } from "@/components/app/MarkedAvatar";
 import { Bubble, BubbleContent } from "@/components/ui/bubble";
 import { Button } from "@/components/ui/button";
@@ -52,7 +53,9 @@ import { cn } from "@/lib/utils";
 import { herVars } from "@/theme/herVars";
 import {
   AchievementsIcon,
+  AttachImageIcon,
   BackIcon,
+  CloseIcon,
   CooldownIcon,
   EndedIcon,
   GiftIcon,
@@ -87,6 +90,10 @@ const t = copy.conversation;
 
 const notOpen = () => NOT_OPEN;
 const noSubscription = () => () => {};
+
+/** 能发给视觉模型的图片类型和最大字节数（和后端 `vision.MEDIA_TYPES`、`MAX_IMAGE_BYTES` 一致）。 */
+const PICTURE_TYPES = ["image/jpeg", "image/png", "image/webp"];
+const MAX_PICTURE_BYTES = 5 * 1024 * 1024;
 
 /**
  * 和一位角色的 IM 对话页（DESIGN.md「Layout」「Chat bubbles」）：页首和消息区铺她的壁纸，
@@ -129,10 +136,14 @@ export function ConversationView({
   const isReducedMotion = useMediaQuery("(prefers-reduced-motion: reduce)", false);
   const [live, setLive] = useState<LiveConversation | null>(null);
   const snapshot = useSyncExternalStore(live?.subscribe ?? noSubscription, live?.snapshot ?? notOpen, notOpen);
-  const { conversation, entries, call, layer, hearing, draft, failure } = snapshot;
+  const { conversation, entries, call, layer, hearing, draft, failure, busy } = snapshot;
   const outfits = useStandOutfits(character);
   const [pickingOutfit, setPickingOutfit] = useState(false);
   const [pickingPast, setPickingPast] = useState(false);
+  // 要随下一轮发出去的图片（识图）：preview 给浏览器看，data 给后端的 base64。
+  const [picture, setPicture] = useState<{ mediaType: string; data: string; preview: string } | null>(null);
+  const [pictureNote, setPictureNote] = useState<string | null>(null);
+  const fileInput = useRef<HTMLInputElement>(null);
   const { viewing, view, backToCurrent } = usePastConversation(character.id);
   const subtree = useRef<HTMLDivElement>(null);
   // 她现在对制作人的好感度；读不到（好感度关着、没配判断模型或请求失败）就不显示标识，也不出变化胶囊。
@@ -323,7 +334,7 @@ export function ConversationView({
     );
   }
 
-  const canSend = isOpen && draft.trim() !== "";
+  const canSend = isOpen && !busy && (draft.trim() !== "" || picture !== null);
   const cooldownUntil = cooling ? affinity?.cooldown_until : null;
   // 冷却中的解除时刻和去礼物页的「送她一件礼物」：冷却那一行和冷却版结束卡共用。
   const until = cooldownUntil ? untilText(new Date(cooldownUntil), new Date(), timeZone) : null;
@@ -333,6 +344,40 @@ export function ConversationView({
       {copy.gifts.giveHer}
     </Button>
   );
+
+  function choosePicture(file: File | undefined) {
+    if (!file) return;
+    setPictureNote(null);
+    if (!PICTURE_TYPES.includes(file.type)) {
+      setPictureNote(t.picture.wrongType);
+      return;
+    }
+    if (file.size > MAX_PICTURE_BYTES) {
+      setPictureNote(t.picture.tooBig);
+      return;
+    }
+    const reader = new FileReader();
+    reader.onload = () => {
+      const url = typeof reader.result === "string" ? reader.result : "";
+      const comma = url.indexOf(",");
+      if (comma < 0) {
+        setPictureNote(t.picture.readFailed);
+        return;
+      }
+      setPicture({ mediaType: file.type, data: url.slice(comma + 1), preview: url });
+    };
+    reader.onerror = () => setPictureNote(t.picture.readFailed);
+    reader.readAsDataURL(file);
+  }
+
+  function send() {
+    if (!live || !canSend) return;
+    const image = picture ? { media_type: picture.mediaType, data: picture.data } : undefined;
+    void live.submit(image);
+    setPicture(null);
+    setPictureNote(null);
+  }
+
   const composer = viewing ? (
     <ReadOnlyCard viewing={viewing} inert={isCovered} onBackToCurrent={backToCurrent} />
   ) : ended ? (
@@ -363,12 +408,50 @@ export function ConversationView({
       className="flex shrink-0 flex-col gap-2 border-t bg-background px-3 py-2"
       onSubmit={(e) => {
         e.preventDefault();
-        void live?.submit();
+        send();
       }}
     >
       {/* 失败的原因（没登录时带去登录的入口）；通话层盖着时整栏 inert，Tab 摸不到 */}
       {failure && <FailureNotice failure={{ ...failure, message: failureText(failure) }} />}
+      {picture && (
+        <div className="flex items-start gap-2">
+          <img src={picture.preview} alt={t.picture.preview} className="size-16 rounded-lg object-cover" />
+          <Button
+            type="button"
+            variant="ghost"
+            size="icon-sm"
+            aria-label={t.picture.remove}
+            onClick={() => setPicture(null)}
+          >
+            <CloseIcon />
+          </Button>
+        </div>
+      )}
+      {pictureNote && <p role="alert" className="text-subtitle text-muted-foreground">{pictureNote}</p>}
       <div className="flex items-end gap-2">
+        {account?.vision && (
+          <>
+            <input
+              ref={fileInput}
+              type="file"
+              accept="image/jpeg,image/png,image/webp"
+              className="hidden"
+              onChange={(e) => {
+                choosePicture(e.target.files?.[0]);
+                e.target.value = "";
+              }}
+            />
+            <Button
+              type="button"
+              variant="ghost"
+              size="icon-lg"
+              aria-label={t.picture.attach}
+              onClick={() => fileInput.current?.click()}
+            >
+              <AttachImageIcon />
+            </Button>
+          </>
+        )}
         <Textarea
           variant="composer"
           rows={1}
@@ -378,7 +461,7 @@ export function ConversationView({
             // 回车发送，Shift+回车换行；输入法选字时的回车不算。
             if (e.key === "Enter" && !e.shiftKey && !e.nativeEvent.isComposing) {
               e.preventDefault();
-              void live?.submit();
+              send();
             }
           }}
           placeholder={t.placeholder}
@@ -756,11 +839,16 @@ function Bubbled({
       <Message align="end">
         <div className="flex min-w-0 flex-1 items-end justify-end gap-1.5">
           {last && time}
-          <Bubble variant="producer" align="end" joinsPrevious={!first} joinsNext={!last}>
-            <BubbleContent>
-              <p className="text-body whitespace-pre-wrap">{entry.text}</p>
-            </BubbleContent>
-          </Bubble>
+          <div className="flex min-w-0 flex-col items-end gap-1">
+            {entry.image && <UserPicture src={entry.image} />}
+            {entry.text !== "" && (
+              <Bubble variant="producer" align="end" joinsPrevious={!first} joinsNext={!last}>
+                <BubbleContent>
+                  <p className="text-body whitespace-pre-wrap">{entry.text}</p>
+                </BubbleContent>
+              </Bubble>
+            )}
+          </div>
         </div>
       </Message>
     );
@@ -803,6 +891,24 @@ function Bubbled({
         )}
       </MessageContent>
     </Message>
+  );
+}
+
+/** 制作人发来的一张图片（识图）：缩略图，点开整屏放大。 */
+function UserPicture({ src }: { src: string }) {
+  const [viewing, setViewing] = useState(false);
+  return (
+    <>
+      <button
+        type="button"
+        aria-label={t.picture.open}
+        onClick={() => setViewing(true)}
+        className="max-w-[min(20rem,70vw)] overflow-hidden rounded-bubble outline-none focus-visible:ring-3 focus-visible:ring-ring/50"
+      >
+        <img src={src} alt={t.picture.sent} className="max-h-72 max-w-full object-contain" />
+      </button>
+      <ImageViewer src={src} title={t.picture.viewer} alt={t.picture.sent} open={viewing} onOpenChange={setViewing} />
+    </>
   );
 }
 

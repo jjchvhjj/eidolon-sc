@@ -13,6 +13,19 @@ export function supersededMark(memory: Memory): string | null {
   return memory.superseded ? copy.memories.superseded : null;
 }
 
+/** 只对来源角色可见的记忆旁边的标记；共享记忆没有标记。 */
+export function privateMark(memory: Memory, characters: readonly Character[]): string | null {
+  if (memory.visible_to === null) return null;
+  const source = sourceCharacter(memory, characters);
+  const name = memory.source_character_name ?? source?.name ?? copy.memories.goneCharacter;
+  return copy.memories.privateTo(name);
+}
+
+/** 这条记忆能不能改成私密：来源角色还在配置里才可。 */
+export function canMakePrivate(memory: Memory): boolean {
+  return memory.source_character_name !== null;
+}
+
 /** 按搜索词筛记忆：匹配记忆内容，也匹配来源角色的名字；空白搜索词不筛。 */
 export function filterMemories(
   memories: readonly Memory[],

@@ -1,4 +1,4 @@
-"""The live configuration of the services besides the chat model (ADR-0013): the memory
+﻿"""The live configuration of the services besides the chat model (ADR-0013): the memory
 model, speech synthesis and recognition, the judge model with its thresholds, and the
 reranker's thresholds. Each change is tried before it is kept (the thresholds are not),
 then holds for the next turn or call, while calls already connected keep what they
@@ -122,7 +122,7 @@ async def test_a_saved_memory_model_writes_down_the_next_turns_memories_until_re
     assert MEMORY_KEY not in saved.text
     assert restored.json()["memory_llm"] == before
     # The third turn's model names the conversation after it, as well as writing down.
-    assert clients.memory_keys == [DEPLOYER_KEY, MEMORY_KEY, DEPLOYER_KEY, DEPLOYER_KEY]
+    assert clients.memory_keys == [DEPLOYER_KEY, DEPLOYER_KEY, MEMORY_KEY, DEPLOYER_KEY, DEPLOYER_KEY]
     assert clients.llm.keys == [DEPLOYER_KEY] * 3  # the chat model is untouched
     assert clients.memory_opened == [ENV_SETTINGS, NEW_MEMORY_SETTINGS, ENV_SETTINGS]
 
@@ -148,7 +148,7 @@ async def test_unless_set_apart_the_memory_model_follows_the_chat_models_connect
     }
     assert [m["text"] for m in memories] == ["制作人养了一只猫"]
     assert clients.llm.keys == [NEW["api_key"]]
-    assert clients.memory_keys == [NEW["api_key"]]
+    assert clients.memory_keys == [NEW["api_key"], NEW["api_key"]]
     assert clients.memory_opened[-1] == LLMSettings(
         "https://llm.example/v1", NEW["api_key"], "new-model", "anthropic"
     )
@@ -248,7 +248,7 @@ async def test_a_memory_model_set_apart_in_env_does_not_follow_the_chat_model(
     memory = saved.json()["memory_llm"]
     assert memory["follows_chat"] is False
     assert memory["effective"]["model"] == "background-model"
-    assert clients.memory_keys == [DEPLOYER_KEY]
+    assert clients.memory_keys == [DEPLOYER_KEY, DEPLOYER_KEY]
     assert clients.memory_opened == [replace(ENV_SETTINGS, model="background-model")]
     assert clients.llm.keys == [NEW["api_key"]]
 

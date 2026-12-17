@@ -11,6 +11,7 @@ import {
   type ReachOut,
   type Recorded,
   type TurnEvent,
+  type TurnImage,
 } from "@/lib/api";
 import type { Call, CallHandlers, MicInUse } from "@/lib/call";
 import type { CallPreferences } from "@/lib/callPreferences";
@@ -1595,6 +1596,32 @@ describe("LiveConversation: typing", () => {
       at: "2026-09-27T00:00:00Z",
       affinity: null,
       photo: null,
+    });
+  });
+
+  it("sends a picture with the turn, and shows it at once until the reply", async () => {
+    const sent: (TurnImage | undefined)[] = [];
+    const { live } = await conversation({
+      messages: history,
+      ports: {
+        sendTurn: (_conversationId, text, image) => {
+          sent.push(image);
+          return scripted([
+            { type: "user", text },
+            { type: "done", message: message(4, "character", "こんにちは"), affinity: null },
+          ])();
+        },
+      },
+    });
+    live.setDraft("看我的猫");
+
+    await live.submit({ media_type: "image/png", data: "AAAA" });
+
+    expect(sent).toEqual([{ media_type: "image/png", data: "AAAA" }]);
+    expect(live.snapshot().entries[history.length]).toMatchObject({
+      kind: "user",
+      text: "看我的猫",
+      image: "data:image/png;base64,AAAA",
     });
   });
 

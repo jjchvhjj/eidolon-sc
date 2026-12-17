@@ -29,12 +29,19 @@ import {
   clearMemories,
   deleteMemory,
   listMemories,
+  setMemoryScope,
   type Memory,
 } from "@/lib/api";
 import { toFailure, type Failure } from "@/lib/failure";
-import { filterMemories, sourceCharacter, supersededMark } from "@/lib/memories";
+import {
+  canMakePrivate,
+  filterMemories,
+  privateMark,
+  sourceCharacter,
+  supersededMark,
+} from "@/lib/memories";
 import { cn } from "@/lib/utils";
-import { SearchIcon, TrashIcon } from "@/theme/icons";
+import { LockIcon, SearchIcon, TrashIcon, UnlockIcon } from "@/theme/icons";
 
 const t = copy.memories;
 
@@ -42,12 +49,15 @@ const t = copy.memories;
  * 设置「记忆」：所有角色共用的、关于用户的记忆，只能删，不能改。每条都标出来源角色；被取代的原地列出，淡一些并标出来。
  * 记忆是一行一行的列表（细分隔线，不套卡片）；删除一条、清空全部都要先确认，执行键是挂断红（DESIGN.md「Buttons」）。
  * 「清空」在二级页首的末端。条数一变就告诉设置的 layout，一级「记忆」的摘要跟着变。
+ * 每条还能切换可见范围（ADR-0002 修订）：默认共享，改成「只对来源角色可见」后其他角色不会再想起。行尾锁形图标键切换
+ * （锁＝共享、开锁＝私密，私密时行内标「只对 X 可见」）；来源角色已不在配置里的不能改成私密。
  */
 export function MemoriesSettings() {
   const [memories, setMemories] = useState<Memory[] | null>(null);
   const [query, setQuery] = useState("");
   const [failure, setFailure] = useState<Failure | null>(null);
   const [deleting, setDeleting] = useState<Set<number>>(new Set());
+  const [toggling, setToggling] = useState<Set<number>>(new Set());
   // 要删的那条。确认框关上时只把 confirmingDelete 置成 false，pendingDelete 留着，关闭动画里的文字不会闪成空白。
   const [pendingDelete, setPendingDelete] = useState<Memory | null>(null);
   const [confirmingDelete, setConfirmingDelete] = useState(false);
@@ -114,6 +124,25 @@ export function MemoriesSettings() {
     }
   }
 
+  async function toggleScope(memory: Memory) {
+    const id = memory.id;
+    const target = memory.visible_to === null ? memory.source_character_id : null;
+    setToggling((ids) => new Set(ids).add(id));
+    setFailure(null);
+    try {
+      await setMemoryScope(id, target);
+      setMemories((list) => list?.map((m) => (m.id === id ? { ...m, visible_to: target } : m)) ?? null);
+    } catch (e) {
+      setFailure(toFailure(e));
+    } finally {
+      setToggling((ids) => {
+        const rest = new Set(ids);
+        rest.delete(id);
+        return rest;
+      });
+    }
+  }
+
   const hasMemories = !!memories && memories.length > 0;
   const shown = memories ? filterMemories(memories, query, characters) : [];
   const searching = query.trim() !== "";
@@ -174,7 +203,10 @@ export function MemoriesSettings() {
               const name = memory.source_character_name ?? t.goneCharacter;
               const created = new Date(memory.created_at);
               const mark = supersededMark(memory);
+              const privacy = privateMark(memory, characters);
               const busy = deleting.has(memory.id);
+              const privateNow = memory.visible_to !== null;
+              const canToggle = privateNow || canMakePrivate(memory);
               return (
                 <li key={memory.id} className="flex items-start gap-3 py-4">
                   <div className="pt-0.5">
@@ -184,11 +216,28 @@ export function MemoriesSettings() {
                     <p className={cn("text-body break-words", mark && "text-muted-foreground")}>{memory.text}</p>
                     <div className="flex flex-wrap items-center gap-2">
                       {mark && <Badge variant="secondary">{mark}</Badge>}
+                      {privacy && <Badge variant="secondary">{privacy}</Badge>}
                       <span className="text-subtitle text-muted-foreground">
                         {t.toldTo(name)} · {t.date(created.getFullYear(), created.getMonth() + 1, created.getDate())}
                       </span>
                     </div>
                   </div>
+                  <Tooltip>
+                    <TooltipTrigger
+                      render={
+                        <Button
+                          variant="ghost"
+                          size="icon-sm"
+                          aria-label={privateNow ? t.makeSharedLabel(memory.text) : t.makePrivateLabel(memory.text)}
+                          disabled={!canToggle || busy || clearing || toggling.has(memory.id)}
+                          onClick={() => toggleScope(memory)}
+                        />
+                      }
+                    >
+                      {toggling.has(memory.id) ? <Spinner /> : privateNow ? <UnlockIcon /> : <LockIcon />}
+                    </TooltipTrigger>
+                    <TooltipContent>{privateNow ? t.makeShared : t.makePrivate}</TooltipContent>
+                  </Tooltip>
                   <Tooltip>
                     <TooltipTrigger
                       render={

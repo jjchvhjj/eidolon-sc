@@ -17,16 +17,19 @@ it stays the same all day, for a service to cache (`today.always_known`)."""
 
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
-from datetime import datetime
+from datetime import date, datetime
 from typing import Literal
 
 from eidolon.affinity import Affinities, Status
+from eidolon.anniversary import anniversary_lines
 from eidolon.characters import Character
 from eidolon.cycles import Cycles, HerDays, always_neither, cycle_lines
+from eidolon.daily_life import DailyLife
 from eidolon.her_weather import HerWeather, KnownWeather, weather_lines
 from eidolon.producer import City, ProducerProfile, Talking, now_prompt, posting_now_prompt
 from eidolon.recent_moments import RecentMoment, RecentMoments
 from eidolon.schedule import HerSchedule, Job, Schedules, schedule_lines
+from eidolon.store import Store
 from eidolon.today import today_lines
 from eidolon.weather import Weather
 from eidolon.world import World
@@ -102,6 +105,9 @@ class KnownNow:
     done_today: Job | None
     affinity: Status | None
     moments: tuple[RecentMoment, ...]
+    met: date | None = None
+    """The day (in Tokyo) the producer and the character first talked; None if never, or
+    while the anniversary daily-life switch is off."""
 
 
 class HerNow:
@@ -114,6 +120,8 @@ class HerNow:
         affinities: Affinities | None = None,
         moments: RecentMoments | None = None,
         weather: HerWeather | None = None,
+        daily_life: DailyLife | None = None,
+        store: Store | None = None,
     ) -> None:
         """Without `world`, she knows only the birthdays and holiday of the day; without
         `schedules`, no jobs; without `cycles`, no days of hers; without `affinities`, she
@@ -126,15 +134,23 @@ class HerNow:
         self._affinities = affinities
         self._moments = moments
         self._weather = weather
+        self._daily_life = daily_life
+        self._store = store
 
     async def weather(
-        self, occasion: Occasion, city: City | None, now: datetime, last_apart: datetime | None
+        self, occasion: Occasion, city: City | None, now: datetime, last_apart: datetime | None,
+        user_id: str | None = None,
     ) -> KnownWeather | None:
         """The weather she knows of on `occasion` at `now` (`her_weather`), the producer in
         `city` (None for nowhere set), they last in touch at `last_apart` (in a call, before
         it connected; None if never); None on an occasion that does not tell her of it, or
         without the weather."""
         if not CARRIES[occasion].weather or self._weather is None:
+            return None
+        if (
+            user_id is not None and self._daily_life is not None
+            and not await self._daily_life.on(user_id, "weather")
+        ):
             return None
         return await self._weather.known(city, now, last_apart)
 
@@ -162,9 +178,14 @@ class HerNow:
             await self._moments.hers(user_id, character_id)
             if CARRIES[occasion].moments and self._moments is not None else ()
         )
+        met = None
+        if CARRIES[occasion].today and self._store is not None and (
+            self._daily_life is None or await self._daily_life.on(user_id, "anniversary")
+        ):
+            met = await self._store.first_met(user_id, character_id)
         return KnownNow(
             self._characters[character_id], her_jobs, her_days,
-            her_jobs.done_today() if her_jobs is not None else None, affinity, moments,
+            her_jobs.done_today() if her_jobs is not None else None, affinity, moments, met,
         )
 
     def lines(
@@ -203,6 +224,7 @@ class HerNow:
             lines += weather_lines(known_weather)
         if carries.today:
             lines += today_lines(now, character, self._characters.values(), self._world)
+            lines += anniversary_lines(now, known.met)
         if carries.schedule and known.her_jobs is not None:
             lines += schedule_lines(known.her_jobs)
         if carries.cycle:

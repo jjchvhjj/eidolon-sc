@@ -25,6 +25,7 @@ USER_DATA = [
     ("memory_vectors", "user_id = ?"),
     ("memories", "user_id = ?"),
     ("photos", "conversation_id IN (SELECT id FROM conversations WHERE user_id = ?)"),
+    ("user_images", "conversation_id IN (SELECT id FROM conversations WHERE user_id = ?)"),
     ("messages", "conversation_id IN (SELECT id FROM conversations WHERE user_id = ?)"),
     ("conversation_events",
      "conversation_id IN (SELECT id FROM conversations WHERE user_id = ?)"),
@@ -34,6 +35,7 @@ USER_DATA = [
     ("calls", "conversation_id IN (SELECT id FROM conversations WHERE user_id = ?)"),
     ("conversations", "user_id = ?"),
     ("producer_profiles", "user_id = ?"),
+    ("producer_views", "user_id = ?"),
     ("affinities", "user_id = ?"),
     ("schedule_placements", "user_id = ?"),
     ("gift_balances", "user_id = ?"),
@@ -53,6 +55,9 @@ USER_DATA = [
     ("moment_plans", "user_id = ?"),
     ("moment_users", "user_id = ?"),
     ("moments_off", "user_id = ?"),
+    ("daily_life_off", "user_id = ?"),
+    ("her_diaries", "user_id = ?"),
+    ("her_day_plans", "user_id = ?"),
     ("cycles_off", "user_id = ?"),
     ("data_package_imports", "user_id = ?"),
     ("sessions", "user_id = ?"),
@@ -64,6 +69,7 @@ what refers to a row before the row."""
 
 CONVERSATION_DATA = [
     ("photos", "conversation_id = ?"),
+    ("user_images", "conversation_id = ?"),
     ("messages", "conversation_id = ?"),
     ("conversation_events", "conversation_id = ?"),
     ("reach_outs", "conversation_id = ?"),

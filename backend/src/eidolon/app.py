@@ -1,8 +1,12 @@
 """The backend's HTTP API."""
 
 import asyncio
+import base64
+import binascii
 import json
+import logging
 import math
+import uuid
 from collections.abc import AsyncIterator, Awaitable, Callable
 from contextlib import aclosing, asynccontextmanager
 from dataclasses import asdict
@@ -75,11 +79,21 @@ from eidolon.sponsor_api import add_sponsor_routes
 from eidolon.stats import add_stats_routes
 from eidolon.service_status import add_service_status_routes
 from eidolon.stand_outfits import list_path, outfit_path
-from eidolon.store import Conversation, ConversationEvent, IsCurrent, ReachOut, Recorded
+from eidolon.store import (
+    Conversation,
+    ConversationEvent,
+    IsCurrent,
+    NewUserImage,
+    ReachOut,
+    Recorded,
+)
 from eidolon.throttle import Throttled
 from eidolon.turn_outcome import TurnOutcome
 from eidolon.usage import OverLimit
 from eidolon.world import World
+from eidolon.vision import MAX_IMAGE_BYTES, MEDIA_TYPES, VisionError
+
+log = logging.getLogger(__name__)
 
 HEALTH_TIMEOUT = 5.0
 """How long, in seconds, the health check may take before the backend is taken not to
@@ -105,8 +119,21 @@ class NewConversation(BaseModel):
     character_id: str
 
 
+class MemoryScope(BaseModel):
+    visible_to: str | None = None
+    """The character a memory is being made visible to; None to make it shared."""
+
+
+class TurnImage(BaseModel):
+    media_type: str
+    data: str
+    """A picture the producer sends with the turn: its content type and base64 bytes."""
+
+
 class TurnInput(BaseModel):
     text: str
+    image: TurnImage | None = None
+    """A picture the producer sends with the turn: its content type and base64 bytes."""
     own_keys: OwnKeysInput | None = None
     """The user's own keys, which their browser keeps, for the turn to run on; the shape
     calls bring too. A turn uses only the LLMs and image generation, voice keys brought
@@ -269,6 +296,21 @@ def _unit(character: Character, world: World | None) -> dict:
     unit, order = (world.unit_of(character.name) if world else None) or (None, None)
     reading = world.units[order].reading if world and order is not None else None
     return {"unit": unit, "unit_reading": reading, "unit_order": order}
+
+
+def _decode_image(sent: TurnImage) -> bytes:
+    """The picture bytes of a turn's image, checking its type and size (422 when not fit)."""
+    if sent.media_type not in MEDIA_TYPES:
+        raise HTTPException(422, "只能发 JPEG、PNG 或 WebP 图片")
+    try:
+        image = base64.b64decode(sent.data, validate=True)
+    except (binascii.Error, ValueError):
+        raise HTTPException(422, "图片数据不对") from None
+    if not image:
+        raise HTTPException(422, "图片是空的")
+    if len(image) > MAX_IMAGE_BYTES:
+        raise HTTPException(422, "图片最多 5 MB")
+    return image
 
 
 def create_app(backend: Backend) -> FastAPI:
@@ -587,6 +629,7 @@ def create_app(backend: Backend) -> FastAPI:
                 "source_character_name": m.source_character_name,
                 "created_at": m.created_at,
                 "superseded": m.superseded_by is not None,
+                "visible_to": m.visible_to,
             }
             for m in await memory.entries(user_id)
         ]
@@ -599,6 +642,59 @@ def create_app(backend: Backend) -> FastAPI:
     @app.delete("/api/memories", status_code=204)
     async def clear_memories(user_id: UserId) -> None:
         await memory.clear(user_id)
+
+    @app.patch("/api/memories/{memory_id}")
+    async def set_memory_scope(memory_id: int, body: MemoryScope, user_id: UserId) -> dict:
+        """Make the memory shared (visible_to null) or private to the character it was told
+        to; nothing else may be private to."""
+        found = next((m for m in await memory.entries(user_id) if m.id == memory_id), None)
+        if found is None:
+            raise HTTPException(404, "记忆不存在")
+        if body.visible_to is not None and body.visible_to != found.source_character_id:
+            raise HTTPException(422, "只能对她本人设为私密")
+        if body.visible_to is not None and found.source_character_name is None:
+            raise HTTPException(422, "这位角色已经不在配置里，不能再设为私密")
+        await memory.set_scope(user_id, memory_id, body.visible_to)
+        return {"id": memory_id, "visible_to": body.visible_to}
+
+    @app.get("/api/producer-views/{character_id}")
+    async def producer_view(character_id: str, user_id: UserId) -> dict:
+        """「她眼中的你」: the character's short view of the producer, written from the
+        memories she can see; written now if there is no cached one."""
+        if character_id not in characters:
+            raise HTTPException(404, "角色不存在")
+        lease = backend.config.lease()
+        try:
+            return await backend.producer_views.get(
+                user_id, character_id, memory, lease.keys.memory_llm
+            )
+        except Exception:
+            log.warning(
+                "writing the producer view for character %s failed", character_id, exc_info=True
+            )
+            raise HTTPException(502, "小档案没能生成，请稍后再试") from None
+        finally:
+            lease.release()
+
+    @app.get("/api/diaries/{character_id}")
+    async def her_diaries(character_id: str, user_id: UserId) -> dict:
+        """「她的日记」: her latest diary entries; today's is written now if missing. Nothing
+        while the user has turned the diary off."""
+        if character_id not in characters:
+            raise HTTPException(404, "角色不存在")
+        if not await backend.daily_life.on(user_id, "diary"):
+            return {"enabled": False, "entries": []}
+        lease = backend.config.lease()
+        try:
+            await backend.diaries.ensure_today(
+                user_id, character_id, memory, lease.keys.memory_llm
+            )
+        except Exception:
+            log.warning("writing the diary for character %s failed", character_id, exc_info=True)
+            raise HTTPException(502, "日记没能写出来，请稍后再试") from None
+        finally:
+            lease.release()
+        return {"enabled": True, "entries": await backend.diaries.recent(user_id, character_id)}
 
     @app.post("/api/conversations", status_code=201)
     async def create_conversation(body: NewConversation, user_id: UserId) -> dict:
@@ -651,6 +747,18 @@ def create_app(backend: Backend) -> FastAPI:
         conversation = await conversation_or_404(conversation_id, user_id)
         return [recorded(entry) for entry in await store.read_by_user(conversation.id)]
 
+    @app.get("/api/user-images/{image_id}")
+    async def read_user_image(image_id: str, user_id: UserId) -> Response:
+        """A picture the producer sent with a message (识图), to its owner alone."""
+        found = await store.user_image(image_id, user_id)
+        if found is None:
+            raise HTTPException(404, "图片不存在")
+        image, media_type = found
+        return Response(
+            image, media_type=media_type,
+            headers={"Cache-Control": "private, max-age=31536000, immutable"},
+        )
+
     @app.post("/api/conversations/{conversation_id}/turns")
     async def text_turn(
         conversation_id: str,
@@ -661,6 +769,20 @@ def create_app(backend: Backend) -> FastAPI:
         conversation = await conversation_or_404(conversation_id, user_id)
         if body.own_llm is not None:  # transitional: see `TurnInput.own_llm`
             raise HTTPException(422, "页面已经更新，请刷新后再发")
+        user_image = None
+        if body.image is not None:
+            image = _decode_image(body.image)
+            if backend.vision is None:
+                raise HTTPException(503, "还没有配置视觉模型（VISION_API_KEY），不能发图")
+            try:
+                description = await backend.vision.describe(
+                    image, body.image.media_type, body.text
+                )
+            except VisionError as e:
+                raise HTTPException(502, str(e)) from None
+            user_image = NewUserImage(
+                uuid.uuid4().hex, body.image.media_type, description, image
+            )
         brought = body.own_keys.brought() if body.own_keys else BroughtKeys()
         # Cancelled meanwhile, what is let in never runs, so is settled as left.
         admission = await admissions.admitted(
@@ -679,6 +801,7 @@ def create_app(backend: Backend) -> FastAPI:
                     conversation, body.text, admission.llms, device_timezone,
                     voiced_by=backend.own_keys.read_aloud_model(body.read_aloud_model),
                     own_image=brought.image,
+                    user_image=user_image,
                 )) as turn:
                     async for event in turn:
                         outcome.see(event)

@@ -5,7 +5,9 @@ import { AdminEntry } from "@/components/AdminEntry";
 import { AppearanceSettings } from "@/components/AppearanceSettings";
 import { CallSettings } from "@/components/CallSettings";
 import { DataPackageSettings } from "@/components/DataPackageSettings";
+import { DailyLifeSettings } from "@/components/DailyLifeSettings";
 import { DeleteAccount } from "@/components/DeleteAccount";
+import { HerViewSettings } from "@/components/HerViewSettings";
 import { MemoriesSettings } from "@/components/MemoriesSettings";
 import { MomentsSettings } from "@/components/MomentsSettings";
 import { OwnKeysSettings } from "@/components/OwnKeysSettings";
@@ -20,6 +22,8 @@ import type { SettingsCategory } from "@/lib/settingsCategory";
 /** 各类二级页面的内容，按 spec「设置：二级」。记忆和统计自己带页首末端的「清空」「分享」，整页由它们画。 */
 const PANELS: Record<Exclude<SettingsCategory, "memories" | "stats">, ReactNode> = {
   profile: <ProducerProfileSettings />,
+  "her-view": <HerViewSettings />,
+  "daily-life": <DailyLifeSettings />,
   call: <CallSettings />,
   "reach-outs": <ReachOutsSettings />,
   moments: <MomentsSettings />,

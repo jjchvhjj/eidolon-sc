@@ -12,7 +12,8 @@ from collections import Counter
 from collections.abc import Callable, Iterable, Iterator, Sequence
 from contextlib import contextmanager
 from dataclasses import asdict, dataclass, field, replace
-from datetime import UTC, datetime, timedelta
+from datetime import UTC, date, datetime, timedelta
+from zoneinfo import ZoneInfo
 from typing import Any, Literal
 
 from eidolon.affinity import Change
@@ -138,6 +139,18 @@ CREATE TABLE IF NOT EXISTS photos (
     updated_at TEXT NOT NULL
 );
 CREATE INDEX IF NOT EXISTS photos_by_conversation ON photos(conversation_id);
+-- A picture the producer sent with a message (识图), and what the vision model saw in it, in
+-- Chinese, for the character to answer.
+CREATE TABLE IF NOT EXISTS user_images (
+    id TEXT PRIMARY KEY,
+    conversation_id TEXT NOT NULL REFERENCES conversations(id),
+    message_id INTEGER NOT NULL UNIQUE REFERENCES messages(id),
+    media_type TEXT NOT NULL,
+    description TEXT NOT NULL,
+    image BLOB NOT NULL,
+    created_at TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS user_images_by_conversation ON user_images(conversation_id);
 -- Each call that connected in a conversation (GLOSSARY.md「接通」), for stats alone: when it
 -- connected and how long it lasted once it had, as its activity record says; nothing of what
 -- was said. Not in the conversation's record: she knows nothing of it (ADR-0021).
@@ -281,6 +294,26 @@ class NewPhoto:
 
 
 @dataclass(frozen=True)
+class UserImage:
+    """A picture the producer sent with a message (识图): its id and content type, and what the
+    vision model saw in it, which only the prompt reads."""
+
+    id: str
+    media_type: str
+    description: str
+
+
+@dataclass(frozen=True)
+class NewUserImage:
+    """A picture the producer is sending with the user message being recorded."""
+
+    id: str
+    media_type: str
+    description: str
+    image: bytes
+
+
+@dataclass(frozen=True)
 class Message:
     """A user's input (`text`) or a character's reply.
 
@@ -298,6 +331,7 @@ class Message:
     segments: list[Segment] = field(default_factory=list)
     affinity: Change | None = None
     photo: Photo | None = None
+    image: UserImage | None = None
 
     @property
     def photo_sent(self) -> bool:
@@ -322,6 +356,7 @@ class Message:
             [Segment(without_cues(s.ja), without_cues(s.zh)) for s in self.segments],
             self.affinity,
             self.photo,
+            self.image,
         )
 
     def shown(self) -> dict:
@@ -687,6 +722,11 @@ class Store:
         await self._db.write(_insert_conversation, conversation)
         return conversation
 
+    async def first_met(self, user_id: str, character_id: str) -> date | None:
+        """The day (in Tokyo) the producer and the character first talked: the earliest
+        conversation they have left; None if there is none."""
+        return await self._db.read(_first_met, user_id, character_id)
+
     async def get_conversation(self, conversation_id: str) -> Conversation | None:
         return await self._db.read(_conversation, conversation_id)
 
@@ -750,6 +790,11 @@ class Store:
     async def photo(self, photo_id: str, user_id: str) -> Photo | None:
         """The photo, if it is in one of the user's conversations; None if not."""
         return await self._db.read(_photo, photo_id, user_id)
+
+    async def user_image(self, image_id: str, user_id: str) -> tuple[bytes, str] | None:
+        """The picture of a user image and its content type, if it is in one of the user's
+        conversations; None if not."""
+        return await self._db.read(_user_image, image_id, user_id)
 
     async def photo_image(self, photo_id: str, user_id: str) -> bytes | None:
         """The picture of the photo, sent, in one of the user's conversations; None if there
@@ -850,8 +895,10 @@ _MESSAGE_COLUMNS = (
 )
 _MESSAGE_WITH_PHOTO = (
     f"{_MESSAGE_COLUMNS}, p.id AS photo_id, p.status AS photo_status,"
-    " p.reason AS photo_reason, p.tag AS photo_tag"
+    " p.reason AS photo_reason, p.tag AS photo_tag,"
+    " ui.id AS image_id, ui.media_type AS image_media_type, ui.description AS image_description"
     " FROM messages m LEFT JOIN photos p ON p.message_id = m.id"
+    " LEFT JOIN user_images ui ON ui.message_id = m.id"
 )
 """A message with its photo, if any, but not its picture (`_message_with_photo`)."""
 _EVENT_COLUMNS = "id, kind, created_at, affinity, gift_id, liked"
@@ -1446,6 +1493,7 @@ def add_turn(
     typed: Typed | None = None,
     ends: bool = False,
     photo: NewPhoto | None = None,
+    image: NewUserImage | None = None,
 ) -> Message:
     """Record the user's input, said at `said_at` (as `timestamp` gives it; now by
     default), and the character's reply together, through `db`, in the transaction the
@@ -1457,8 +1505,17 @@ def add_turn(
     conversation she has ended already, nothing is recorded: `ConversationEnded`."""
     if read_ended(db, conversation_id) is not None:
         raise ConversationEnded()
-    _insert_message(db, conversation_id, "user", text=text, created_at=said_at, typed=typed)
+    user_message = _insert_message(
+        db, conversation_id, "user", text=text, created_at=said_at, typed=typed
+    )
     replied = _insert_message(db, conversation_id, "character", segments=reply, affinity=affinity)
+    if image is not None:
+        db.execute(
+            "INSERT INTO user_images (id, conversation_id, message_id, media_type, description,"
+            " image, created_at) VALUES (?, ?, ?, ?, ?, ?, ?)",
+            (image.id, conversation_id, user_message.id, image.media_type, image.description,
+             image.image, _now()),
+        )
     if photo is not None:
         now = _now()
         db.execute(
@@ -1510,6 +1567,18 @@ def _photo_image(db: sqlite3.Connection, photo_id: str, user_id: str) -> bytes |
         (photo_id, user_id),
     ).fetchone()
     return row[0] if row else None
+
+
+def _user_image(
+    db: sqlite3.Connection, image_id: str, user_id: str
+) -> tuple[bytes, str] | None:
+    row = db.execute(
+        "SELECT ui.image, ui.media_type FROM user_images ui"
+        " JOIN conversations c ON c.id = ui.conversation_id"
+        " WHERE ui.id = ? AND c.user_id = ?",
+        (image_id, user_id),
+    ).fetchone()
+    return (row[0], row[1]) if row else None
 
 
 def _reply_said(
@@ -1587,6 +1656,16 @@ def _list_messages(db: sqlite3.Connection, conversation_id: str) -> list[Message
         (conversation_id,),
     ).fetchall()
     return [_message_with_photo(row) for row in rows]
+
+
+def _first_met(db: sqlite3.Connection, user_id: str, character_id: str) -> date | None:
+    row = db.execute(
+        "SELECT MIN(created_at) FROM conversations WHERE user_id = ? AND character_id = ?",
+        (user_id, character_id),
+    ).fetchone()
+    if row is None or row[0] is None:
+        return None
+    return datetime.fromisoformat(row[0]).astimezone(ZoneInfo("Asia/Tokyo")).date()
 
 
 def read_record(db: sqlite3.Connection, conversation_id: str) -> list[Recorded]:
@@ -1971,11 +2050,16 @@ def _message(row: sqlite3.Row) -> Message:
 
 
 def _message_with_photo(row: sqlite3.Row) -> Message:
-    if row["photo_id"] is None:
-        return _message(row)
-    return replace(_message(row), photo=Photo(
-        row["photo_id"], row["photo_status"], row["photo_reason"], row["photo_tag"]
-    ))
+    message = _message(row)
+    if row["photo_id"] is not None:
+        message = replace(message, photo=Photo(
+            row["photo_id"], row["photo_status"], row["photo_reason"], row["photo_tag"]
+        ))
+    if row["image_id"] is not None:
+        message = replace(message, image=UserImage(
+            row["image_id"], row["image_media_type"], row["image_description"]
+        ))
+    return message
 
 
 def _event(row: sqlite3.Row) -> ConversationEvent:

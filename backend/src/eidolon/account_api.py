@@ -50,6 +50,7 @@ from eidolon.identity import PROVIDER_NAMES, IdentityError
 from eidolon.own_keys import NO_PHOTOS, BroughtKeys, OwnKeyRejected, named_services
 from eidolon.price_catalog import describe_offer, describe_provider, describe_thinking
 from eidolon.moments import MomentsOff
+from eidolon.daily_life import UnknownFeature
 from eidolon.reach_outs import ReachOutsOff
 from eidolon.store import LastSignInMethod
 from eidolon.throttle import Throttle
@@ -237,6 +238,12 @@ class MomentSwitch(BaseModel):
     on: StrictBool
 
 
+class DailyLifeSwitch(BaseModel):
+    """The user's own switch for one of the daily-life features (「过日子」)."""
+
+    on: StrictBool
+
+
 class Consent(BaseModel):
     """Agreeing to the privacy policy and terms of use, and saying they are 13 or older."""
 
@@ -388,6 +395,8 @@ def add_account_routes(app: FastAPI, backend: Backend) -> None:
             "moments": moments,
             "sponsor_version": sponsor.version,
             "deployer_tts": backend.config.has_service("tts"),
+            "vision": backend.vision is not None,
+            "daily_life": await backend.daily_life.switches(user_id),
         }
 
     @app.put("/api/account/reach-outs", status_code=204)
@@ -407,6 +416,14 @@ def add_account_routes(app: FastAPI, backend: Backend) -> None:
             await backend.moments.switch(user_id, body.on)
         except MomentsOff:
             raise HTTPException(409, "朋友圈没有开放") from None
+
+    @app.put("/api/account/daily-life/{feature}", status_code=204)
+    async def switch_daily_life(feature: str, body: DailyLifeSwitch, user_id: UserId) -> None:
+        """Turn one of the daily-life features (weather, anniversary, diary, plan) on or off."""
+        try:
+            await backend.daily_life.switch(user_id, feature, body.on)
+        except UnknownFeature:
+            raise HTTPException(404, "没有这一项") from None
 
     @app.delete("/api/account/sign-in-methods/{provider}", status_code=204)
     async def unlink(provider: str, user_id: UserId) -> None:

@@ -15,6 +15,7 @@ import {
   type Recorded,
   type Segment,
   type TurnEvent,
+  type TurnImage,
 } from "@/lib/api";
 import type { Call, CallHandlers, MicInUse } from "@/lib/call";
 import { droppedEnd, backendEnd, startFailedEnd, type CallEnd } from "@/lib/callEnd";
@@ -306,7 +307,7 @@ export type Ports = {
     preferences: CallPreferences,
     handlers: CallHandlers,
   ) => Promise<Call>;
-  sendTurn: (conversationId: string, text: string) => AsyncIterable<TurnEvent>;
+  sendTurn: (conversationId: string, text: string, image?: TurnImage) => AsyncIterable<TurnEvent>;
   /** How a photo she sent is coming along. */
   getPhoto: (id: string) => Promise<PhotoStatus>;
   /** Her affinity with the user now; null while affinity is off. */
@@ -440,14 +441,15 @@ export class LiveConversation {
     this.update({ draft: draft.slice(0, MAX_INPUT_LENGTH) });
   }
 
-  /** Send what is in the input box as a text turn. */
-  async submit(): Promise<void> {
+  /** Send what is in the input box as a text turn, with a picture if `image` came with it. */
+  async submit(image?: TurnImage): Promise<void> {
     const text = this.state.draft.trim();
     const conversationId = this.openConversationId();
     // One exchange at a time: not over a text turn, nor into a call still dialing; none in a
     // cooldown, nor into a conversation she has ended.
-    if (!text || !conversationId || this.state.busy || this.state.call.phase === "dialing") return;
+    if ((!text && !image) || !conversationId || this.state.busy || this.state.call.phase === "dialing") return;
     if (isCooling(this.state) || isEnded(this.state)) return;
+    if (this.call && image) return; // a picture goes with a text turn, not typed in a call
     this.update({ draft: "", failure: null });
     if (this.call) {
       // The call takes it up like speech; its reply arrives as call events. Typed while she
@@ -456,12 +458,20 @@ export class LiveConversation {
       this.moveCard({ type: "interrupted", typed: text }, { stand: this.directed({ type: "typed" }) });
       return;
     }
-    this.apply({ type: "submitted", text, at: this.isoNow() }, { busy: true });
+    this.apply(
+      {
+        type: "submitted",
+        text,
+        at: this.isoNow(),
+        image: image ? `data:${image.media_type};base64,${image.data}` : undefined,
+      },
+      { busy: true },
+    );
 
     let failure: Failure | null = null;
     let done = false;
     try {
-      for await (const event of this.ports.sendTurn(conversationId, text)) {
+      for await (const event of this.ports.sendTurn(conversationId, text, image)) {
         this.applyTurnEvent(event);
         if (event.type === "done") done = true;
         // A turn that failed leaves no record and does not count towards the limit.

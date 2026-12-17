@@ -143,6 +143,8 @@ export type Message = {
   affinity: AffinityChange | null;
   /** The photo she sent with her reply (GLOSSARY.md「照片」); none on a reply without one. */
   photo?: Photo;
+  /** The picture the producer sent with this message (识图); none on a message without one. */
+  image?: UserImage | null;
 };
 
 /** How a photo she sent is coming along: being generated, sent, or not sent after all, and why not. */
@@ -155,6 +157,18 @@ export type Photo = PhotoStatus & { id: string };
 export function photoImageUrl(id: string): string {
   return `/api/photos/${encodeURIComponent(id)}/image`;
 }
+
+/** A picture the producer sent with a message (识图): its id and content type, and what the
+ * vision model saw in it. */
+export type UserImage = { id: string; media_type: string; description: string };
+
+/** Where the picture the producer sent is read: only by the user it was sent by. */
+export function userImageUrl(id: string): string {
+  return `/api/user-images/${encodeURIComponent(id)}`;
+}
+
+/** A picture to send with a turn: its content type and base64 bytes. */
+export type TurnImage = { media_type: string; data: string };
 
 /** How the photo is coming along now, for waiting on one being generated. */
 export async function getPhoto(id: string): Promise<PhotoStatus> {
@@ -249,6 +263,14 @@ export type Memory = {
   created_at: string;
   /** 已被后来的记忆取代：角色不会再想起，删掉取代它的那条就恢复（ADR-0014）。 */
   superseded: boolean;
+  /** 只对来源角色可见；null 表示所有角色共享（ADR-0002 修订）。 */
+  visible_to: string | null;
+};
+
+/** 「她眼中的你」：该角色从她可见的记忆里写的小档案；没记住任何事时 `text` 为 null。 */
+export type ProducerView = {
+  text: string | null;
+  generated_at: string | null;
 };
 
 /** During a call each utterance, spoken or typed, is a turn; the backend also says when each
@@ -471,7 +493,15 @@ export type Account = {
   /** Whether the deployer has a key for speech synthesis now: her words are read aloud on it for those
    * who keep none of their own in this browser (GLOSSARY.md「朗读」). */
   deployer_tts: boolean;
+  /** Whether the deployer has a vision model now: the producer may send a picture (识图). */
+  vision: boolean;
+  /** Each 「过日子」 feature's switch for the user: true when it is on. */
+  daily_life: DailyLifeSwitches;
 };
+
+/** The daily-life features, each with a switch of its own (「过日子」). */
+export type DailyLifeFeature = "weather" | "anniversary" | "diary" | "plan";
+export type DailyLifeSwitches = Record<DailyLifeFeature, boolean>;
 
 /** Where the deployer's sponsor code of `version` (`Account.sponsor_version`) is read: a new address for
  * each code uploaded, so a browser keeps each for good. */
@@ -501,6 +531,17 @@ export async function switchReachOuts(on: boolean): Promise<void> {
 export async function switchMoments(on: boolean): Promise<void> {
   await expectNoContent(
     await api("/api/account/moments", {
+      method: "PUT",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({ on }),
+    }),
+  );
+}
+
+/** Turn one of the daily-life features (weather, anniversary, diary, plan) on or off. */
+export async function switchDailyLife(feature: DailyLifeFeature, on: boolean): Promise<void> {
+  await expectNoContent(
+    await api(`/api/account/daily-life/${feature}`, {
       method: "PUT",
       headers: { "content-type": "application/json" },
       body: JSON.stringify({ on }),
@@ -731,8 +772,31 @@ export async function deleteMemory(id: number): Promise<void> {
   await expectNoContent(await api(`/api/memories/${id}`, { method: "DELETE" }));
 }
 
+/** Make the memory shared (`visibleTo` null) or private to the character it was told to. */
+export async function setMemoryScope(id: number, visibleTo: string | null): Promise<void> {
+  await json(await api(`/api/memories/${id}`, {
+    method: "PATCH",
+    headers: { "content-type": "application/json" },
+    body: JSON.stringify({ visible_to: visibleTo }),
+  }));
+}
+
 export async function clearMemories(): Promise<void> {
   await expectNoContent(await api("/api/memories", { method: "DELETE" }));
+}
+
+/** 「她眼中的你」：该角色从她可见的记忆里写的小档案。 */
+export async function getProducerView(characterId: string): Promise<ProducerView> {
+  return json(await api(`/api/producer-views/${encodeURIComponent(characterId)}`));
+}
+
+/** One of her diary entries (「她的日记」): its Tokyo day and what she wrote. */
+export type DiaryEntry = { day: string; text: string; created_at: string };
+export type Diaries = { enabled: boolean; entries: DiaryEntry[] };
+
+/** 「她的日记」：她最近的日记；今天的没有时会现写一篇。`diary` 开关关着时 enabled 是 false。 */
+export async function getDiaries(characterId: string): Promise<Diaries> {
+  return json(await api(`/api/diaries/${encodeURIComponent(characterId)}`));
 }
 
 /** Checks a response that carries no body. */
@@ -806,11 +870,18 @@ export async function getCallSetup(conversationId: string, own: readonly OwnServ
  * delivery cues as it reads them (`read_aloud_model`, GLOSSARY.md「朗读」); and yields the reply's
  * server-sent events as they arrive.
  */
-export async function* sendTurn(conversationId: string, text: string, userId: string): AsyncGenerator<TurnEvent> {
+export async function* sendTurn(
+  conversationId: string, text: string, userId: string, image?: TurnImage,
+): AsyncGenerator<TurnEvent> {
   const res = await api(`/api/conversations/${conversationId}/turns`, {
     method: "POST",
     headers: { "content-type": "application/json" },
-    body: JSON.stringify({ text, own_keys: turnOwnKeys(userId), read_aloud_model: readAloudModel(userId) }),
+    body: JSON.stringify({
+      text,
+      ...(image ? { image } : {}),
+      own_keys: turnOwnKeys(userId),
+      read_aloud_model: readAloudModel(userId),
+    }),
   });
   yield* serverSentEvents(res);
 }

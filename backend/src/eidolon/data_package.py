@@ -76,10 +76,10 @@ from eidolon.store import (
     write_profile,
 )
 
-FORMAT = 3
+FORMAT = 4
 """The newest format this version reads, and the one it exports. Changing the format adds
 one to it, and keeps reading the older ones: 2 added her reach-outs (`reach_outs`), 3 the
-producer's city in the profile (`city`)."""
+producer's city in the profile (`city`), 4 the memory's visibility (`visible_to`)."""
 
 REACH_OUTS_SINCE = 2
 """The format whose conversations first held her reach-outs: before it, none may."""
@@ -478,12 +478,15 @@ class PackagedMemory(_Strict):
     text: Annotated[str, Field(min_length=1, max_length=MAX_MEMORY_LENGTH)]
     created_at: Time
     superseded_by: PackageId | None
+    visible_to: Annotated[str, Field(max_length=100)] | None = None
+    """The character it is visible to, None when shared (ADR-0002 revision)."""
 
     @classmethod
     def of(cls, memory: Memory, with_conversations: bool) -> "PackagedMemory":
         """The memory, saying which conversation it was told in if `with_conversations`, the
-        package carrying them."""
-        return cls(
+        package carrying them; a shared memory leaves `visible_to` unset, as older packages
+        wrote them, so a package of only shared memories keeps its old shape."""
+        fields: dict[str, object] = dict(
             id=memory.id,
             source_character_id=memory.source_character_id,
             source_character_name=memory.source_character_name,
@@ -492,6 +495,9 @@ class PackagedMemory(_Strict):
             created_at=_stored_time(memory.created_at),
             superseded_by=memory.superseded_by,
         )
+        if memory.visible_to is not None:
+            fields["visible_to"] = memory.visible_to
+        return cls(**fields)
 
     def carried(self, conversations: Mapping[PackageKey, str]) -> CarriedMemory:
         """The memory to add, told in the conversation here that `conversations` has for the
@@ -504,6 +510,7 @@ class PackagedMemory(_Strict):
             superseded_by=self.superseded_by,
             conversation_id=None if self.conversation is None
             else conversations.get(self.conversation),
+            visible_to=self.visible_to,
         )
 
 

@@ -45,9 +45,11 @@ def on(settings: Settings, base_url: str, model: str) -> Settings:
     return replace(settings, chat_llm=LLMSettings(base_url, "test-key", model))
 
 
-def row(board: dict, provider: str, model: str) -> dict:
+def row(board: dict, provider: str, model: str, service: str | None = None) -> dict:
     [found] = [
-        r for r in board["cost"]["rows"] if (r["provider"], r["model"]) == (provider, model)
+        r for r in board["cost"]["rows"]
+        if (r["provider"], r["model"]) == (provider, model)
+        and (service is None or r["service"] == service)
     ]
     return found
 
@@ -94,14 +96,18 @@ async def test_the_deployers_usage_is_priced_and_summed_by_currency(
     assert usd["amount"] == pytest.approx(0.012)
     # The call that said nothing of its tokens is counted, not priced.
     assert (usd["calls"], usd["usage_unknown"]) == (3, 1)
-    assert cost["usage_unknown"] == 1
+    # Plus the four users' day plans (「每日行程」), each from the memory model with no tokens
+    # told: written once a day.
+    assert cost["usage_unknown"] == 5
     # A model without a price shows what it used, and no amount.
-    test = row({"cost": cost}, "llm.invalid", "test-model")
+    test = row({"cost": cost}, "llm.invalid", "test-model", "chat_llm")
     assert (test["input"], test["output"], test["price"], test["amount"]) == (100, 50, None, None)
-    [chat] = cost["services"]
-    assert chat["service"] == "chat_llm"
+    services = {service["service"]: service for service in cost["services"]}
+    chat = services["chat_llm"]
     assert chat["totals"] == cost["totals"]
     assert (chat["unpriced"], chat["usage_unknown"]) == (1, 1)
+    memory = services["memory_llm"]
+    assert (memory["totals"], memory["usage_unknown"]) == ([], 4)
     assert [point["amounts"] for point in cost["trend"] if point["amounts"]] == [
         {"CNY": pytest.approx(0.007), "USD": pytest.approx(0.012)}
     ]
@@ -124,7 +130,11 @@ async def test_usage_on_users_own_keys_is_shown_but_never_priced(
     await send_turn(client, conversation_id, "在吗", own_llm=LLM)
     cost = (await dashboard(admin))["cost"]
 
-    assert (cost["totals"], cost["rows"], cost["services"]) == ([], [], [])
+    # The only deployer-billed call is the day plan her memory model wrote (「每日行程」),
+    # with no tokens told; the user's own key is not priced at all.
+    assert cost["totals"] == []
+    assert [row["service"] for row in cost["rows"]] == ["memory_llm"]
+    assert [service["service"] for service in cost["services"]] == ["memory_llm"]
     assert cost["own_keys"] == [
         {"service": "chat_llm", "unit": "tokens", "calls": 2, "input": 2000, "output": 1000}
     ]

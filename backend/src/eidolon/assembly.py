@@ -39,6 +39,9 @@ from eidolon.backup import Backups
 from eidolon.call import Calls, Speech, SpeechServices
 from eidolon.characters import Character, load_characters
 from eidolon.cycles import Cycles
+from eidolon.daily_life import DailyLife
+from eidolon.diaries import Diaries
+from eidolon.day_plan import DayPlans
 from eidolon.gift_catalog import Gift, check_liked_gifts, gifts_path, load_gift_catalog
 from eidolon.gifts import Gifts
 from eidolon.happenings import Happenings
@@ -67,6 +70,7 @@ from eidolon.prices import Prices
 from eidolon.own_keys import LLMService, OwnImageService, OwnKeys, ProviderLLMService
 from eidolon.photos import Photos
 from eidolon.proxy import ProxyRoutes
+from eidolon.producer_views import ProducerViews
 from eidolon.reach_outs import ReachOuts
 from eidolon.read_aloud import ReadAloud
 from eidolon.readings import load_readings, readings_path
@@ -87,6 +91,7 @@ from eidolon.sponsor import Sponsor
 from eidolon.store import Store
 from eidolon.titles import Titles
 from eidolon.usage import UsageLimiter
+from eidolon.vision import Vision
 from eidolon.weather import Weathers
 from eidolon.world import World, load_world, world_path
 
@@ -113,6 +118,8 @@ class Backend:
     gift_catalog: dict[str, Gift]
     """The gift catalog, by identifier."""
     memories: Memories
+    producer_views: ProducerViews
+    """「她眼中的你」: one short view per character, written from the memories she can see."""
     titles: Titles
     """Names conversations after their third turn."""
     engine: ConversationEngine
@@ -161,10 +168,16 @@ class Backend:
     """Where each user's each character's cycle has her, where cycles are on."""
     her_now: HerNow
     """What she knows of now, typing, in a call or reaching out."""
+    daily_life: DailyLife
+    """The user's switches for the daily-life features (「过日子」)."""
+    diaries: Diaries
+    """Her diary (「她的日记」), one entry a day for each character."""
     world: World | None = None
     """The world setting; None without its data file."""
     corpus: StoryCorpus | None = None
     """The story corpus retrieval searches; None with retrieval off."""
+    vision: Vision | None = None
+    """The vision model that looks at pictures the producer sends; None without its key."""
     _closers: list[Closer] = field(default_factory=list, repr=False)
     _keeping_fresh: asyncio.Task[None] | None = field(default=None, repr=False)
     _probing: asyncio.Task[None] | None = field(default=None, repr=False)
@@ -232,6 +245,7 @@ def build(
     fish_transport: httpx.AsyncBaseTransport | None = None,
     weather_transport: httpx.AsyncBaseTransport | None = None,
     qweather_transport: httpx.AsyncBaseTransport | None = None,
+    vision_transport: httpx.AsyncBaseTransport | None = None,
     random: Random | None = None,
     reach: Reach | None = None,
 ) -> Backend:
@@ -300,6 +314,12 @@ def build(
         **({"reach": reach} if reach is not None else {}),
     )
     closers.append(config.aclose)
+    vision = (
+        Vision(settings.vision, transport=vision_transport)
+        if settings.vision is not None else None
+    )
+    if vision is not None:
+        closers.append(vision.aclose)
     if own_llm_service is None:  # users' own LLMs write down memories too
         own_llm_service = ProviderLLMService(
             public_only=settings.domain is not None, routes=routes,
@@ -350,6 +370,7 @@ def build(
 
     retrieval = None
     corpus = None
+    producer_views = ProducerViews(database, characters, clock)
     if retrieval_judge is not None and embedder is not None and reranker is not None:
         references = open_reference_sources(database, embedder, characters.values(), world)
         corpus = references.corpus
@@ -363,6 +384,7 @@ def build(
         memories = Memories(
             database, characters, clock, embedder=embedder, reranker=reranker,
             min_relevance=lambda: config.rerank_thresholds.memories,
+            changed=producer_views.invalidate,
         )
     else:
         log.info(
@@ -371,7 +393,7 @@ def build(
             " SILICONFLOW_API_KEY for reranking, and the judge model's (JEV_API_KEY, or"
             " CLOUDFLARE_API_TOKEN and CLOUDFLARE_ACCOUNT_ID with JUDGE_PROVIDER=cloudflare)"
         )
-        memories = Memories(database, characters, clock)
+        memories = Memories(database, characters, clock, changed=producer_views.invalidate)
     closers.append(memories.aclose)  # closed before the clients, so what it writes down can finish
     titles = Titles(store, characters, gift_catalog)
     closers.append(titles.aclose)  # likewise, so what it is naming can finish
@@ -405,15 +427,20 @@ def build(
     )
     weathers = Weathers(clock, weather_transport)
     closers.append(weathers.aclose)
+    daily_life = DailyLife(database)
+    diaries = Diaries(database, characters, store, clock)
+    day_plans = DayPlans(database, characters, daily_life, clock, config.lease)
     her_now = HerNow(
         characters, world, schedules, cycles, affinities,
         RecentMoments(database, clock, lambda: config.moments.enabled),
         HerWeather(weathers, config.qweather),
+        daily_life=daily_life, store=store,
     )
     engine = ConversationEngine(
         database, store, characters, gift_catalog, memories, titles, clock, retrieval,
         lambda: config.history_turns, world, affinities, config.affinity_judge(), photos,
         happenings, HerWeather(weathers, config.qweather), her_now,
+        day_plans=day_plans,
     )
     own_keys = OwnKeys(
         own_llm_service, config, activity, speech, exempting=lambda: config.exempting_keys,
@@ -446,6 +473,7 @@ def build(
         characters=characters,
         gift_catalog=gift_catalog,
         memories=memories,
+        producer_views=producer_views,
         titles=titles,
         engine=engine,
         usage=usage,
@@ -474,7 +502,10 @@ def build(
         schedules=schedules,
         cycles=cycles,
         her_now=her_now,
+        daily_life=daily_life,
+        diaries=diaries,
         world=world,
         corpus=corpus,
+        vision=vision,
         _closers=closers,
     )

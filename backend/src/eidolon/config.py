@@ -479,6 +479,9 @@ class Settings:
     """The deployer's image generation (GLOSSARY.md「生图」), for photos; None without it."""
     gpt_image: "GptImageSettings | None" = None
     """GPT Image, for moments' pictures no one is in, beside `image`; None without it."""
+    vision: "VisionSettings | None" = None
+    """The vision model that looks at pictures the producer sends (识图), 阿里云百炼 qwen-vl;
+    None without its key."""
     judge: "JudgeSettings | None" = None
     """The judge model (`JUDGE_PROVIDER`). Retrieval needs the embedding service, the
     reranker and the judge model; without any of them, turns go unretrieved. Without the
@@ -616,6 +619,7 @@ class Settings:
             rerank=RerankSettings.from_env(),
             image=ImageSettings.from_env(),
             gpt_image=GptImageSettings.from_env(),
+            vision=VisionSettings.from_env(),
             qweather=QWeatherSettings.from_env(),
             judge=judge_from_env(),
             emotion=EmotionSettings.from_env(),
@@ -1094,6 +1098,34 @@ class GptImageSettings:
 def gpt_image_style_from_env() -> str:
     """`GPT_IMAGE_STYLE`, or the default art style for GPT Image, with a key or without."""
     return (os.environ.get("GPT_IMAGE_STYLE") or "").strip() or DEFAULT_GPT_IMAGE_STYLE
+
+
+DEFAULT_VISION_BASE_URL = "https://dashscope.aliyuncs.com/compatible-mode/v1"
+"""Alibaba Cloud Model Studio's OpenAI-compatible endpoint (阿里云百炼), where qwen-vl answers."""
+DEFAULT_VISION_MODEL = "qwen-vl-plus"
+
+
+@dataclass(frozen=True)
+class VisionSettings:
+    """看制作人发来的图片（识图）用的视觉模型，走阿里云百炼 qwen-vl 的 OpenAI 兼容接口：
+    `POST {base_url}/chat/completions`，图片用 data URL 的 `image_url`。没有 key 就没有这一项。"""
+
+    api_key: str
+    base_url: str = DEFAULT_VISION_BASE_URL
+    model: str = DEFAULT_VISION_MODEL
+
+    @classmethod
+    def from_env(cls) -> "VisionSettings | None":
+        """`VISION_API_KEY`, without which there is none, `VISION_BASE_URL`, `VISION_MODEL`."""
+        api_key = (os.environ.get("VISION_API_KEY") or "").strip()
+        if not api_key:
+            return None
+        return cls(
+            api_key=api_key,
+            base_url=(os.environ.get("VISION_BASE_URL") or "").strip().rstrip("/")
+            or DEFAULT_VISION_BASE_URL,
+            model=(os.environ.get("VISION_MODEL") or "").strip() or DEFAULT_VISION_MODEL,
+        )
 
 
 @dataclass(frozen=True)

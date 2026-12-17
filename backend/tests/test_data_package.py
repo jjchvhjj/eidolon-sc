@@ -116,7 +116,7 @@ async def test_the_producer_profile_moves_to_another_deployment(
     entries, manifest, data = unzipped(package)
     assert [e.filename for e in entries] == ["manifest.json", "data.json"]
     assert entries[0].compress_type == zipfile.ZIP_STORED
-    assert manifest["format"] == 3
+    assert manifest["format"] == 4
     assert manifest["categories"] == ["profile"]
     assert manifest["counts"] == {"profile": 1}
     assert data == {"profile": {
@@ -192,9 +192,9 @@ async def test_a_package_from_a_newer_version_is_refused_whatever_its_entries(
     make_client: ClientFactory,
 ):
     client = make_client(FakeLLM())
-    newer = json.dumps({**MANIFEST, "format": 4, "categories": ["albums"]})
+    newer = json.dumps({**MANIFEST, "format": 5, "categories": ["albums"]})
     packages = {
-        "entries as now": package_of({**MANIFEST, "format": 4, "categories": ["albums"]}, {}),
+        "entries as now": package_of({**MANIFEST, "format": 5, "categories": ["albums"]}, {}),
         "no data.json, entries of its own": _zip(
             {"manifest.json": newer, "albums.json": "{}", "albums/1.json": "{}"}
         ),
@@ -288,6 +288,25 @@ async def test_memories_move_to_another_deployment_superseded_as_they_were(
     assert res.json() == {**NOTHING_ELSE, "memories": 3, "profile": False}
     assert await remembered(there) == kept
     assert [m[4] for m in kept] == [False, False, True]
+
+
+async def test_a_private_memory_stays_private_through_a_data_package(
+    make_client: ClientFactory, settings: Settings, tmp_path: Path
+):
+    here = remembering(make_client, memorized(CAT))
+    await turn(here, await start_conversation(here, "mano"), "我家的猫叫小白哦")
+    [cat] = await memories(here)
+    assert (await here.patch(f"/api/memories/{cat['id']}", json={"visible_to": "mano"})).status_code == 200
+
+    package = await export(here, "memories")
+    _, _, data = unzipped(package)
+    [memory] = data["memories"]
+    assert memory["visible_to"] == "mano"
+
+    there = other_deployment(make_client, settings, tmp_path)
+    assert (await import_package(there, package, "memories")).status_code == 200
+    [imported] = await memories(there)
+    assert imported["visible_to"] == "mano"
 
 
 def memories_package(*memories: dict) -> bytes:

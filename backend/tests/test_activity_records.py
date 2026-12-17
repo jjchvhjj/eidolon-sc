@@ -310,7 +310,8 @@ async def test_records_are_forgotten_after_90_days(
     assert (await dashboard(admin, "90d"))["turns"]["total"] == 1
     with sqlite3.connect(settings.database_path) as db:
         assert db.execute("SELECT COUNT(*) FROM activity_records").fetchone() == (1,)
-        assert db.execute("SELECT COUNT(*) FROM service_calls").fetchone() == (1,)
+        # The day's chat model call and the memory model's day plan for that day.
+        assert db.execute("SELECT COUNT(*) FROM service_calls").fetchone() == (2,)
         # Its day's are kept till the day is over: a range begins with its slots before that.
         for slots in ["record_rollups WHERE length = 900", "taken_rollups", "call_rollups"]:
             [(first,)] = db.execute(f"SELECT MIN(start) FROM {slots}").fetchall()

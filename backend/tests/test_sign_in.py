@@ -69,6 +69,8 @@ async def test_the_first_sign_in_with_github_makes_a_user_and_signs_them_in(
         "moments": None,
         "sponsor_version": None,
         "deployer_tts": True,
+        "vision": False,
+        "daily_life": {"weather": True, "anniversary": True, "diary": True, "plan": True},
     }
 
 

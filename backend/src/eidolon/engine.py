@@ -124,11 +124,12 @@ from eidolon.characters import Character
 from eidolon.clock import Clock
 from eidolon.config import FishAudioModel, ImageSettings
 from eidolon.data_access import Database
+from eidolon.day_plan import DayPlans
 from eidolon.gift_catalog import Gift
 from eidolon.happenings import Happenings, Rewarded
 from eidolon.judge import JudgeError
 from eidolon.her_now import HerNow, KnownNow, Occasion
-from eidolon.her_weather import HerWeather, KnownWeather, weather_lines
+from eidolon.her_weather import HerWeather, KnownWeather
 from eidolon.llm import ChatLLM, ChatMessage, Reasoning, Tool, ToolCall, TurnLLMs
 from eidolon.memory import Memories, last_turn_query
 from eidolon.own_keys import OwnKeyFailed
@@ -138,7 +139,6 @@ from eidolon.producer import (
     ProducerProfile,
     effective_timezone,
     local_date,
-    now_prompt,
     producer_prompt,
 )
 from eidolon.reply_format import (
@@ -158,6 +158,7 @@ from eidolon.store import (
     ConversationEvent,
     Message,
     NewPhoto,
+    NewUserImage,
     Photo,
     ReachOut,
     Recorded,
@@ -429,6 +430,14 @@ def chat_history(messages: list[Message], turns: int | None) -> list[Message]:
     return latest_turns(messages, total - step * ((total - turns) // step))
 
 
+def _with_image(text: str, image: NewUserImage | None) -> str:
+    """What the producer's words say to her when `image` came with them."""
+    if image is None:
+        return text
+    note = f"（制作人发来一张照片，照片里是：{image.description}）"
+    return f"{text}\n\n{note}" if text else note
+
+
 RESPOND_TO_GIFTS = (
     "（先回应制作人说的话，再在合适的时候用你自己的方式回应收到的礼物，一次就够。）"
 )
@@ -567,6 +576,7 @@ class ConversationEngine:
         happenings: Happenings | None = None,
         her_weather: HerWeather | None = None,
         her_now: HerNow | None = None,
+        day_plans: DayPlans | None = None,
     ) -> None:
         """Without `retrieval`, turns carry no story or character facts and find no
         memories. Each turn reads only the conversation's latest turns, as many as
@@ -593,6 +603,7 @@ class ConversationEngine:
         self._happenings = happenings
         self._her_weather = her_weather
         self._her_now = her_now or HerNow(characters, world, weather=her_weather)
+        self._day_plans = day_plans
         self._ended_listeners: list[Callable[[str, EndsFor], None]] = []
         self._cooled_listeners: list[Callable[[str, str, datetime], None]] = []
 
@@ -616,6 +627,7 @@ class ConversationEngine:
         in_call: InCall | None = None,
         voiced_by: FishAudioModel | None = None,
         own_image: ImageSettings | None = None,
+        user_image: NewUserImage | None = None,
     ) -> AsyncGenerator[TurnEvent, None]:
         """Take one turn on `llms`, `in_call` if it is taken in one, its reply voiced with
         `voiced_by` (for a text turn's, the model it would be read aloud with, GLOSSARY.md
@@ -626,7 +638,7 @@ class ConversationEngine:
         then."""
         text = text.strip()
         yield UserSaid(text)
-        if not text or len(text) > MAX_INPUT_LENGTH:
+        if len(text) > MAX_INPUT_LENGTH or (not text and user_image is None):
             yield TurnRejected(TOO_LONG if text else BLANK)
             return
         photo = _Photo(own_image)
@@ -636,7 +648,8 @@ class ConversationEngine:
         try:
             with taking:
                 async for event in self._reply(
-                    conversation, text, llms, device_timezone, stop, in_call, voiced_by, photo
+                    conversation, text, llms, device_timezone, stop, in_call, voiced_by, photo,
+                    user_image,
                 ):
                     yield event
         except OwnKeyFailed as e:  # theirs to fix, so they are told what went wrong
@@ -660,10 +673,12 @@ class ConversationEngine:
         in_call: InCall | None,
         voiced_by: FishAudioModel | None,
         photo: _Photo,
+        user_image: NewUserImage | None = None,
     ) -> AsyncIterator[TurnEvent]:
         # The database is read and written on threads all through the turn: waiting on it
         # on the event loop would keep everyone's calls on it from going on meanwhile.
         occasion: Occasion = "typing" if in_call is None else "in_call"
+        told = _with_image(text, user_image)
         known = await self._her_now.read(
             conversation.user_id, conversation.character_id, device_timezone, occasion
         )
@@ -679,7 +694,9 @@ class ConversationEngine:
         )
         # Fetched as she is retrieved for, and waited on only then.
         weather = asyncio.ensure_future(
-            self._her_now.weather(occasion, profile.city, self._clock(), read.last_apart)
+            self._her_now.weather(
+                occasion, profile.city, self._clock(), read.last_apart, conversation.user_id
+            )
         )
         # Said after reading the record, so an event this turn's prompt does not tell of
         # comes before the turn, and is told of with its words from the next turn on.
@@ -693,7 +710,7 @@ class ConversationEngine:
         judged_apart = None
         if (judging or asking_photo) and self._retrieval is None and self._affinity_judge:
             judged_apart = asyncio.ensure_future(
-                _judged(self._affinity_judge, character, history, text, judging, asking_photo)
+                _judged(self._affinity_judge, character, history, told, judging, asking_photo)
             )
         try:
             timezone = effective_timezone(profile, device_timezone)
@@ -702,7 +719,7 @@ class ConversationEngine:
             )
             retrieved = (
                 await self._retrieval.retrieve(
-                    character, history, text, memory, judging, asking_photo
+                    character, history, told, memory, judging, asking_photo
                 )
                 if self._retrieval
                 else Retrieved(None)
@@ -718,6 +735,17 @@ class ConversationEngine:
             if not weather.done():
                 weather.cancel()
         now = self._clock()
+        plan = None
+        if self._day_plans is not None:
+            try:
+                plan = await self._day_plans.today(
+                    conversation.user_id, conversation.character_id
+                )
+            except Exception:
+                log.warning(
+                    "writing her day plan failed in conversation %s", conversation.id,
+                    exc_info=True,
+                )
         cools = await self._cools(conversation, judged)
         if in_call is not None:
             out_of_line_before, hurt_before = in_call.out_of_line, in_call.hurts
@@ -755,11 +783,12 @@ class ConversationEngine:
                     known, occasion, now, timezone, profile, last_contact, affinity_lines,
                     known_weather,
                 ),
+                *([f"今天的安排：{plan}"] if plan else []),
                 *_moments_told(known, now, timezone, affinity),
                 *([about_photo] if about_photo else []),
             ],
             [p for p in (retrieved.memories_prompt, retrieved.prompt) if p],
-            text, voiced_by,
+            told, voiced_by,
         )
 
         # Offered on every turn, so that what goes before the history (the tools, with
@@ -829,7 +858,7 @@ class ConversationEngine:
         photo.handed_in = True
         keeping = asyncio.ensure_future(self._keep(
             conversation, text, said_at, parser.complete, judged, affinity, typed,
-            ends_conversation, photo,
+            ends_conversation, photo, user_image,
         ))
         try:
             reply, affinity, rewarded = await asyncio.shield(keeping)
@@ -886,7 +915,9 @@ class ConversationEngine:
         messages = [entry for entry in record if isinstance(entry, Message)]
         timezone = effective_timezone(profile, None)
         now = self._clock()
-        known_weather = await self._her_now.weather("apart", profile.city, now, last_contact)
+        known_weather = await self._her_now.weather(
+            "apart", profile.city, now, last_contact, conversation.user_id
+        )
         world_prompt = (
             self._world.prompt(character.name, local_date(now, timezone)) if self._world else None
         )
@@ -1047,6 +1078,7 @@ class ConversationEngine:
         typed: Typed | None,
         ends_conversation: bool,
         photo: _Photo,
+        user_image: NewUserImage | None = None,
     ) -> tuple[Message, Status | None, Rewarded | None]:
         """Record the turn (`_record`), and tell what comes of it: should it begin a
         cooldown, those `on_cooled` has; the photos, whether her reply is recorded with the
@@ -1058,6 +1090,7 @@ class ConversationEngine:
                 conversation, text, said_at, reply, judged, affinity, typed, ends_conversation,
                 NewPhoto(photo.id, photo.tag) if photo.id else None,
                 self._happenings is not None and self._happenings.open,
+                user_image,
             )
         except Exception:
             if photo.id is not None and self._photos is not None:
@@ -1088,6 +1121,7 @@ class ConversationEngine:
         ends_conversation: bool,
         photo: NewPhoto | None,
         happenings_open: bool,
+        user_image: NewUserImage | None = None,
     ) -> tuple[Message, Status | None, Rewarded | None]:
         """Record the turn, as said at `said_at`, through `db`, in one transaction with all
         it changes: her affinity as `judged` says, if judged, with what a typed turn came
@@ -1102,7 +1136,8 @@ class ConversationEngine:
                 db, conversation.user_id, conversation.character_id, judged
             )
         message = add_turn(
-            db, conversation.id, text, reply, change, said_at, typed, ends_conversation, photo
+            db, conversation.id, text, reply, change, said_at, typed, ends_conversation, photo,
+            image=user_image,
         )
         rewarded = self._happenings and self._happenings.turn_recorded(
             db, conversation.user_id, conversation.character_id, affinity and affinity.tier,
@@ -1163,7 +1198,11 @@ class ConversationEngine:
         for message in history:
             if message.role == "user":
                 told = narration.get(message.id, "")
-                prompt.append(ChatMessage("user", f"{told}{message.text or ''}"))
+                seen = (
+                    f"\n（制作人发来一张照片，照片里是：{message.image.description}）"
+                    if message.image else ""
+                )
+                prompt.append(ChatMessage("user", f"{told}{message.text or ''}{seen}"))
             else:
                 prompt.append(ChatMessage("assistant", format_reply(
                     message.segments,

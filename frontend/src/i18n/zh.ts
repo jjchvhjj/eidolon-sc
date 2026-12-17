@@ -274,6 +274,18 @@ export const zh = {
       /** 照片用完时她那条回复后面的胶囊；`time` 是 HH:MM。 */
       usedUp: (time: string) => `这一小时的照片用完了，${time} 以后可以再要`,
     },
+    /** 制作人发的图片（识图）：输入栏的图片键、预览、和对话记录里的图。 */
+    picture: {
+      attach: "发一张图片",
+      remove: "移除图片",
+      preview: "要发送的图片",
+      sent: "你发的图片",
+      open: "放大图片",
+      viewer: "图片",
+      tooBig: "图片最多 5 MB",
+      wrongType: "只能发 JPEG、PNG 或 WebP 图片",
+      readFailed: "这张图片读不出来，换一张试试",
+    },
     /** 她的一条话的菜单和下面的语音条（GLOSSARY.md「朗读」）。没合成出来时那一行写后端给的原因。 */
     readAloud: {
       menu: "朗读",
@@ -601,6 +613,8 @@ export const zh = {
     categories: {
       profile: "档案",
       memories: "记忆",
+      "her-view": "她眼中的你",
+      "daily-life": "过日子",
       stats: "统计",
       call: "通话",
       "reach-outs": "搭话",
@@ -627,6 +641,31 @@ export const zh = {
       switchOff: "关",
       ownKeysNone: "全部用部署者的服务",
       ownKeys: (services: string) => `已填 ${services}`,
+    },
+    /** 设置「她眼中的你」：一位角色从她可见的记忆里写的小档案。 */
+    herView: {
+      intro: "从她记得的、关于你的事里，看见她眼中的你。",
+      characterLabel: "选择一位角色",
+      loading: "正在生成…",
+      retry: "再试一次",
+      empty: "她还不了解你",
+    },
+    /** 设置「过日子」：天气、纪念日、日记、每日行程四个开关。 */
+    dailyLife: {
+      features: {
+        weather: { label: "天气", description: "她会知道今天的天气，在合适的时候顺口提一句。" },
+        anniversary: { label: "纪念日", description: "相识周年那天，她会记得。" },
+        diary: { label: "日记", description: "她每天写一小段日记，你可以翻看。" },
+        plan: { label: "每日行程", description: "她有自己的每日安排，会随口说起今天在做什么。" },
+      },
+      diary: {
+        title: "她的日记",
+        characterLabel: "选一位角色",
+        loading: "正在写今天的日记…",
+        empty: "还没有日记。",
+        off: "日记关着。打开上面的「日记」开关，她就会每天写一点。",
+        retry: "再试一次",
+      },
     },
     /** 统计（GLOSSARY.md「统计」）。 */
     stats: {
@@ -2016,6 +2055,11 @@ export const zh = {
     matching: (shown: number, total: number) => `筛选出 ${shown} 条，共 ${total} 条`,
     noMatch: "没有找到匹配的记忆。",
     superseded: "已被取代",
+    privateTo: (name: string) => `只对${name}可见`,
+    makePrivate: "只让她知道",
+    makeShared: "改回共享",
+    makePrivateLabel: (text: string) => `只让来源角色知道：${text}`,
+    makeSharedLabel: (text: string) => `改回共享：${text}`,
     date: (year: number, month: number, day: number) => `${year}年${month}月${day}日`,
     remove: "删除",
     removeLabel: (text: string) => `删除记忆：${text}`,

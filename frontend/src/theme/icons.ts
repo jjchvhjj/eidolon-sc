@@ -15,6 +15,14 @@ export { MessageCircleOff as EndedIcon } from "lucide-react";
 
 // 记忆页、设置页用的图标（ticket 06）。
 export { Trash2 as TrashIcon } from "lucide-react";
+// 记忆页把记忆设成「只对来源角色可见」/ 改回共享（ADR-0002 修订）。
+export { Lock as LockIcon, LockOpen as UnlockIcon } from "lucide-react";
+// 设置一级的「她眼中的你」。
+export { Sparkles as HerViewIcon } from "lucide-react";
+// 对话输入栏的「发一张图片」（识图）。
+export { ImagePlus as AttachImageIcon } from "lucide-react";
+// 设置一级的「过日子」。
+export { Sun as DailyLifeIcon } from "lucide-react";
 
 // 看板长列表底下的「展开全部」「收起」。
 export { ChevronDown as ShowMoreIcon, ChevronUp as ShowLessIcon } from "lucide-react";

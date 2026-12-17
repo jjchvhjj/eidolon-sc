@@ -39,7 +39,7 @@ import asyncio
 import json
 import logging
 import sqlite3
-from collections.abc import Callable, Iterable, Mapping, Sequence
+from collections.abc import Awaitable, Callable, Iterable, Mapping, Sequence
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 from zoneinfo import ZoneInfo
@@ -90,6 +90,7 @@ CREATE TABLE IF NOT EXISTS memories (
     text TEXT NOT NULL,
     created_at TEXT NOT NULL,
     superseded_by INTEGER,
+    visible_to TEXT,
     UNIQUE (user_id, text)
 );
 -- Deleting a conversation clears this from the memories written down in it.
@@ -122,6 +123,9 @@ class Memory:
     """The memory that superseded it, None while it holds (ADR-0014)."""
     conversation_id: str | None = None
     """The conversation it was told in; None if that is not known or no longer there."""
+    visible_to: str | None = None
+    """The character it is visible to, None when shared (ADR-0002 revision); a private
+    memory is visible only to the character it was told to."""
 
 
 PackageKey = int | str
@@ -140,6 +144,8 @@ class CarriedMemory:
     superseded_by: PackageKey | None
     conversation_id: str | None
     """The conversation here it was told in, None if it is not here."""
+    visible_to: str | None = None
+    """The character it is visible to, None when shared (ADR-0002 revision)."""
 
 
 def add_carried(db: sqlite3.Connection, user_id: str, carried: Sequence[CarriedMemory]) -> int:
@@ -160,10 +166,10 @@ def add_carried(db: sqlite3.Connection, user_id: str, carried: Sequence[CarriedM
             continue
         cursor = db.execute(
             "INSERT INTO memories"
-            " (user_id, source_character_id, conversation_id, text, created_at)"
-            " VALUES (?, ?, ?, ?, ?)",
+            " (user_id, source_character_id, conversation_id, text, created_at, visible_to)"
+            " VALUES (?, ?, ?, ?, ?, ?)",
             (user_id, memory.source_character_id, memory.conversation_id, memory.text,
-             memory.created_at),
+             memory.created_at, memory.visible_to),
         )
         assert cursor.lastrowid is not None
         ids[memory.key] = cursor.lastrowid
@@ -203,6 +209,7 @@ class Memories:
         embedder: Embedder | None = None,
         reranker: Reranker | None = None,
         min_relevance: Callable[[], float] = lambda: DEFAULT_THRESHOLDS.memories,
+        changed: Callable[[str], Awaitable[None]] | None = None,
     ) -> None:
         """Memories kept in `db`, next to the users and conversations they belong to; off
         unless `embedder` and `reranker` are both given, though `embedder` alone is enough to
@@ -220,6 +227,7 @@ class Memories:
         )
         self._pending: dict[str, set[asyncio.Task[None]]] = {}  # user id → writing
         self._clearings: dict[str, int] = {}  # user id → how many times cleared
+        self._changed = changed
 
     async def begin(
         self,
@@ -245,7 +253,10 @@ class Memories:
     async def delete(self, user_id: str, memory_id: int) -> bool:
         """Forget one of the user's memories; False if they have no such memory."""
         await self._settle(user_id)
-        return await self._db.write(_delete, user_id, memory_id)
+        deleted = await self._db.write(_delete, user_id, memory_id)
+        if deleted:
+            await self._notify(user_id)
+        return deleted
 
     async def clear(self, user_id: str) -> None:
         """Forget all of the user's memories, including those their turns so far are still
@@ -253,6 +264,34 @@ class Memories:
         self._clearings[user_id] = self._clearings.get(user_id, 0) + 1
         await self._settle(user_id)
         await self._db.write(_clear, user_id)
+        await self._notify(user_id)
+
+    async def set_scope(self, user_id: str, memory_id: int, visible_to: str | None) -> bool:
+        """Set one of the user's memories shared (`visible_to` None) or private to the
+        character `visible_to`; False if they have no such memory, the character is not
+        configured, or it is not the memory's source character."""
+        await self._settle(user_id)
+        if visible_to is not None and visible_to not in self._characters:
+            return False
+        changed = await self._db.write(_set_scope, user_id, memory_id, visible_to)
+        if changed:
+            await self._notify(user_id)
+        return changed
+
+    async def for_character(self, user_id: str, character_id: str) -> list[Memory]:
+        """The user's memories the character can see: shared ones, and those private to
+        her (ADR-0002 revision)."""
+        return _holding(await self.kept(user_id), visible_to=character_id)
+
+    async def _notify(self, user_id: str) -> None:
+        """Tell whoever listens for changed memories; a failure there never fails the
+        memory itself."""
+        if self._changed is None:
+            return
+        try:
+            await self._changed(user_id)
+        except Exception:
+            log.warning("notifying of changed memories failed", exc_info=True)
 
     async def forget(self, user_id: str) -> None:
         """Drop whatever the user's turns so far are still writing down, before the user
@@ -332,11 +371,18 @@ class Memories:
         if pending := self._pending.get(user_id):
             await asyncio.wait(set(pending), timeout=SETTLE_TIMEOUT)
 
-    async def _candidates(self, user_id: str, query_vector: Sequence[float]) -> list[Memory]:
+    async def _candidates(
+        self, user_id: str, query_vector: Sequence[float], character_id: str
+    ) -> list[Memory]:
+        """As many as `CANDIDATES` of the user's memories visible to `character_id` nearest
+        the turn's query (see `memory_query`) embedded with the memories' embedder, nearest
+        first, for `find`."""
         if (services := self._services) is None:
             return []
         try:
-            return await self._nearest(services.embedder, user_id, query_vector, CANDIDATES)
+            return await self._nearest(
+                services.embedder, user_id, query_vector, CANDIDATES, visible_to=character_id
+            )
         except EmbeddingError:
             log.warning("embedding memories failed; replying without them", exc_info=True)
             return []
@@ -410,15 +456,17 @@ class Memories:
         query_vector: Sequence[float],
         limit: int,
         character_id: str | None = None,
+        visible_to: str | None = None,
     ) -> list[Memory]:
         """As many as `limit` of the user's holding memories nearest a query embedded with
-        `embedder`, nearest first, only those told to the character `character_id` if given.
-        Raises EmbeddingError, embedding those not embedded yet."""
+        `embedder`, nearest first, only those told to the character `character_id` and
+        visible to `visible_to` if given. Raises EmbeddingError, embedding those not
+        embedded yet."""
         memories, stored = await self._db.read(
             self._kept_with_vectors, user_id, embedder.model
         )
         vectors = await self._vectors(embedder, user_id, memories, stored)
-        holding = _holding(memories, character_id)
+        holding = _holding(memories, character_id, visible_to)
         found = await asyncio.to_thread(
             nearest, [vectors[m.id] for m in holding], query_vector, limit
         )
@@ -430,18 +478,21 @@ class Memories:
         user_id: str,
         query_text: str,
         query_vector: Sequence[float] | None,
+        character_id: str,
     ) -> list[Memory]:
-        """The memories the background model is shown: the user's holding memories nearest
-        `query_text`, embedded unless it already was (`query_vector`), or while that cannot
-        be embedded, their latest."""
+        """The memories the background model is shown: those visible to `character_id`
+        nearest `query_text`, embedded unless it already was (`query_vector`), or while that
+        cannot be embedded, their latest."""
         try:
             if query_vector is None:
                 query_vector = await embedder.embed_query(query_text)
-            return await self._nearest(embedder, user_id, query_vector, SHOWN_MEMORIES)
+            return await self._nearest(
+                embedder, user_id, query_vector, SHOWN_MEMORIES, visible_to=character_id
+            )
         except EmbeddingError:
             log.warning("embedding the turn failed; the background model is shown the latest"
                         " memories", exc_info=True)
-            return _holding(await self.kept(user_id))[-SHOWN_MEMORIES:]
+            return _holding(await self.kept(user_id), visible_to=character_id)[-SHOWN_MEMORIES:]
 
     def _write_down(
         self,
@@ -497,7 +548,8 @@ class Memories:
         try:
             character = self._characters[conversation.character_id]
             shown = await self._shown(
-                services.embedder, user_id, memory_query(history, text), query_vector
+                services.embedder, user_id, memory_query(history, text), query_vector,
+                conversation.character_id,
             )
             prompt = _extraction_prompt(character, history, text, reply, shown, now)
             answer = "".join([
@@ -520,6 +572,7 @@ class Memories:
             return
         try:
             if added:
+                await self._notify(user_id)
                 model = services.embedder.model
                 stored = await self._db.read(_stored_vectors, user_id, model)
                 await self._vectors(services.embedder, user_id, added, stored, forget=False)
@@ -536,7 +589,7 @@ class Memories:
         """What `kept` reads, read through `db`: for a data package too."""
         rows = db.execute(
             "SELECT id, user_id, source_character_id, text, created_at, superseded_by,"
-            " conversation_id FROM memories WHERE user_id = ? ORDER BY id",
+            " conversation_id, visible_to FROM memories WHERE user_id = ? ORDER BY id",
             (user_id,),
         ).fetchall()
         return [self._memory(*row) for row in rows]
@@ -551,11 +604,14 @@ class Memories:
     def _memory(
         self, id: int, user_id: str, source_character_id: str, text: str, created_at: str,
         superseded_by: int | None = None, conversation_id: str | None = None,
+        visible_to: str | None = None,
     ) -> Memory:
         source = self._characters.get(source_character_id)
+        if visible_to is not None and visible_to not in self._characters:
+            visible_to = None  # its character is gone: private falls back to shared
         return Memory(
             id, user_id, source_character_id, source.name if source else None, text,
-            created_at, superseded_by, conversation_id,
+            created_at, superseded_by, conversation_id, visible_to,
         )
 
     def _add(
@@ -584,15 +640,16 @@ class Memories:
                 # 「历史对话」): the memory is kept all the same, saying where no longer.
                 cursor = db.execute(
                     "INSERT INTO memories"
-                    " (user_id, source_character_id, conversation_id, text, created_at)"
-                    " VALUES (?, ?, (SELECT id FROM conversations WHERE id = ?), ?, ?)",
+                    " (user_id, source_character_id, conversation_id, text, created_at, visible_to)"
+                    " VALUES (?, ?, (SELECT id FROM conversations WHERE id = ?), ?, ?, ?)",
                     (user_id, conversation.character_id, conversation.id, memory.text,
-                     created_at),
+                     created_at, conversation.character_id if memory.private else None),
                 )
                 assert cursor.lastrowid is not None
                 id = cursor.lastrowid
                 added.append(self._memory(
-                    id, user_id, conversation.character_id, memory.text, created_at
+                    id, user_id, conversation.character_id, memory.text, created_at,
+                    visible_to=conversation.character_id if memory.private else None,
                 ))
             else:
                 id, superseded = kept
@@ -646,6 +703,8 @@ def _open(db: sqlite3.Connection) -> None:
     columns = {row[1] for row in db.execute("PRAGMA table_info(memories)")}
     if "superseded_by" not in columns:  # kept from before superseding: all hold
         db.execute("ALTER TABLE memories ADD COLUMN superseded_by INTEGER")
+    if "visible_to" not in columns:  # kept from before private memories: all shared
+        db.execute("ALTER TABLE memories ADD COLUMN visible_to TEXT")
 
 
 def _delete(db: sqlite3.Connection, user_id: str, memory_id: int) -> bool:
@@ -666,6 +725,21 @@ def _delete(db: sqlite3.Connection, user_id: str, memory_id: int) -> bool:
     db.execute(
         "DELETE FROM memory_vectors WHERE user_id = ? AND memory_id = ?", (user_id, memory_id)
     )
+    return True
+
+
+def _set_scope(db: sqlite3.Connection, user_id: str, memory_id: int, visible_to: str | None) -> bool:
+    """Set the memory's visibility; False if the user has no such memory, or `visible_to`
+    is not its source character (a memory may only be private to who it was told to)."""
+    row = db.execute(
+        "SELECT source_character_id FROM memories WHERE id = ? AND user_id = ?",
+        (memory_id, user_id),
+    ).fetchone()
+    if row is None:
+        return False
+    if visible_to is not None and visible_to != row[0]:
+        return False
+    db.execute("UPDATE memories SET visible_to = ? WHERE id = ?", (visible_to, memory_id))
     return True
 
 
@@ -750,10 +824,13 @@ class MemoryTurn:
         self._hold = hold
 
     async def candidates(self, query_vector: Sequence[float]) -> list[Memory]:
-        """As many as `CANDIDATES` of the user's holding memories nearest the turn's query
-        (see `memory_query`) embedded with the memories' embedder, nearest first, for
-        `find`; none if memory is off or the memories not embedded yet cannot be."""
-        return await self._memories._candidates(self._conversation.user_id, query_vector)
+        """As many as `CANDIDATES` of the user's memories visible to the turn's character
+        nearest the turn's query (see `memory_query`) embedded with the memories' embedder,
+        nearest first, for `find`; none if memory is off or the memories not embedded yet
+        cannot be."""
+        return await self._memories._candidates(
+            self._conversation.user_id, query_vector, self._conversation.character_id
+        )
 
     async def find(self, query: str, candidates: Sequence[Memory]) -> str | None:
         """The prompt section carrying those of the `candidates` relevant to `query`, the
@@ -799,9 +876,11 @@ _INSTRUCTIONS = """\
 - 一件事只变了一部分的，新记忆要把仍然成立的部分也写进去，例如原来记着养了一只猫和一只狗、\
 现在狗去世了，就写「制作人的狗去世了，现在还养着那只猫」，取代原来那条。
 - 两件事可以同时成立的（例如喜欢喝咖啡，最近也开始喝茶），新的照常写，不取代旧的。
+- 制作人这句话里明确要求保密（例如「别告诉别人」「这是我们之间的秘密」「只有你知道就好」「别说出去」）时，\
+这条记忆的 private 写 true；其余不写 private。
 
-只输出 JSON，格式为 {"memories": [{"text": "……", "supersedes": [编号]}]}，不取代任何记忆时 \
-supersedes 写 []；没有值得记住的就输出 {"memories": []}。"""
+只输出 JSON，格式为 {"memories": [{"text": "……", "supersedes": [编号], "private": true}]}，\
+不取代任何记忆时 supersedes 写 []；明确要求保密的 private 写 true，其余不写；没有值得记住的就输出 {"memories": []}。"""
 
 
 def _extraction_prompt(
@@ -861,6 +940,8 @@ class NewMemory:
     supersedes: tuple[int, ...] = ()
     """The numbers it was shown the memories this one supersedes under, counting from 1;
     any it was not shown are left for `Memories._add` to ignore."""
+    private: bool = False
+    """The user asked for this to be kept from the other characters (ADR-0002 revision)."""
 
 
 def parse_memories(answer: str) -> list[NewMemory] | None:
@@ -877,14 +958,16 @@ def parse_memories(answer: str) -> list[NewMemory] | None:
     written: dict[str, NewMemory] = {}
     for memory in memories:
         if isinstance(memory, dict):
-            text, supersedes = memory.get("text"), memory.get("supersedes")
+            text, supersedes, private = (
+                memory.get("text"), memory.get("supersedes"), memory.get("private"),
+            )
         else:
-            text, supersedes = memory, None
+            text, supersedes, private = memory, None, False
         if not isinstance(text, str) or not (text := text.strip()[:MAX_MEMORY_LENGTH]):
             continue
         numbers = supersedes if isinstance(supersedes, list) else []
         written.setdefault(text, NewMemory(
-            text, tuple(dict.fromkeys(n for n in numbers if type(n) is int))
+            text, tuple(dict.fromkeys(n for n in numbers if type(n) is int)), private is True,
         ))
     return list(written.values())[:MAX_NEW_MEMORIES]
 
@@ -899,11 +982,16 @@ _REACHING_OUT = (
 )
 
 
-def _holding(memories: Sequence[Memory], character_id: str | None = None) -> list[Memory]:
-    """Those of `memories` that still hold, only those told to `character_id` if given."""
+def _holding(
+    memories: Sequence[Memory], character_id: str | None = None, visible_to: str | None = None
+) -> list[Memory]:
+    """Those of `memories` that still hold; only those told to `character_id` if given, and
+    only those visible to `visible_to` if given (shared, or private to it)."""
     return [
         m for m in memories
-        if m.superseded_by is None and character_id in (None, m.source_character_id)
+        if m.superseded_by is None
+        and character_id in (None, m.source_character_id)
+        and (visible_to is None or m.visible_to is None or m.visible_to == visible_to)
     ]
 
 

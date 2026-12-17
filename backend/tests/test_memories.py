@@ -648,3 +648,96 @@ async def test_memories_kept_before_superseding_all_hold(tmp_path: Path, world: 
 
     assert (cat.text, cat.superseded_by) == (CAT, None)
     assert CAT in section
+
+
+# Private memories (ADR-0002 revision): a memory may be made visible to only the
+# character it was told to, so no one else finds it or is shown it when writing down.
+
+
+async def test_a_private_memory_is_visible_only_to_its_source_character(
+    world: World, make_memories: MemoriesFactory
+):
+    memories = make_memories(memorized(CAT))
+    await tell(memories, world, await world.conversation("mano"), "我家的猫叫小白哦")
+    cat = next(m for m in await memories.entries(world.producer) if m.text == CAT)
+
+    assert await memories.set_scope(world.producer, cat.id, "mano")
+
+    assert CAT not in await find(memories, world, await world.conversation("kogane"), "你知道我家的猫吗？")
+    section = await find(memories, world, await world.conversation("mano"), "你还记得我家的猫吗？")
+    assert "对你说的" in section
+
+    assert await memories.set_scope(world.producer, cat.id, None)
+    assert CAT in await find(memories, world, await world.conversation("kogane"), "你知道我家的猫吗？")
+
+
+async def test_a_memory_may_only_be_private_to_its_source_character(
+    world: World, make_memories: MemoriesFactory
+):
+    memories = make_memories(memorized(CAT))
+    await tell(memories, world, await world.conversation("mano"), "我家的猫叫小白哦")
+    cat = next(m for m in await memories.entries(world.producer) if m.text == CAT)
+
+    assert await memories.set_scope(world.producer, cat.id, "kogane") is False
+    [cat] = await memories.entries(world.producer)
+    assert cat.visible_to is None
+
+
+async def test_the_background_model_is_not_shown_another_characters_private_memory(
+    world: World, make_memories: MemoriesFactory
+):
+    background = FakeBackgroundLLM(memorized(CAT), memorized("制作人最近在学吉他"))
+    memories = make_memories(background_llm=background)
+    await tell(memories, world, await world.conversation("mano"), "我家的猫叫小白哦")
+    cat = next(m for m in await memories.entries(world.producer) if m.text == CAT)
+    assert await memories.set_scope(world.producer, cat.id, "mano")
+
+    await tell(memories, world, await world.conversation("kogane"), "我最近在学吉他")
+    await memories.entries(world.producer)
+
+    shown = known("\n".join(m.content for m in background.prompts[-1]))
+    assert CAT not in shown
+
+
+async def test_a_private_memory_falls_back_to_shared_when_its_character_is_removed(
+    world: World, make_memories: MemoriesFactory
+):
+    memories = make_memories(memorized(CAT))
+    await tell(memories, world, await world.conversation("mano"), "我家的猫叫小白哦")
+    cat = next(m for m in await memories.entries(world.producer) if m.text == CAT)
+    assert await memories.set_scope(world.producer, cat.id, "mano")
+    without_mano = {"kogane": world.characters["kogane"]}
+    later = Memories(
+        world.db, without_mano, lambda: NOW,
+        embedder=FakeEmbedder(), reranker=FakeReranker("制作人"),
+    )
+
+    [cat] = await later.entries(world.producer)
+    section = await find(later, world, await world.conversation("kogane"), "你知道我家的猫吗？")
+    await later.aclose()
+
+    assert cat.visible_to is None  # fell back to shared
+    assert CAT in section
+
+
+async def test_what_the_user_asked_to_keep_private_is_private_to_its_source(
+    world: World, make_memories: MemoriesFactory
+):
+    """「别告诉别人」: the background model marks it private, so only the character it was
+    told to finds it."""
+    private = '{"memories": [{"text": "%s", "private": true}]}' % CAT
+    memories = make_memories(private)
+    await tell(memories, world, await world.conversation("mano"), "我家的猫叫小白，别告诉别人哦")
+    [cat] = await memories.entries(world.producer)
+
+    assert cat.visible_to == "mano"
+    assert CAT not in await find(memories, world, await world.conversation("kogane"), "你知道我家的猫吗？")
+    assert CAT in await find(memories, world, await world.conversation("mano"), "你还记得我家的猫吗？")
+
+
+async def test_a_memory_without_a_privacy_mark_is_shared(world: World, make_memories: MemoriesFactory):
+    memories = make_memories(memorized(CAT))
+    await tell(memories, world, await world.conversation("mano"), "我家的猫叫小白哦")
+    [cat] = await memories.entries(world.producer)
+
+    assert cat.visible_to is None

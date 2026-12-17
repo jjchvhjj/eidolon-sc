@@ -546,10 +546,13 @@ class FakeBackgroundLLM:
     """Stands in for the background model: answers each request with the next scripted
     reply, and with no memories once the script runs out; a reply that is an exception
     is raised instead, one that is a function is called with the prompt, as one text, for
-    the answer. Records every prompt it receives. With a `gate`, it answers only once the
+    the answer. Records every prompt it receives (her day plan's in `plan_prompts` of its
+    own, answered here without a scripted reply). With a `gate`, it answers only once the
     gate is open, like a slow model."""
 
     NOTHING = '{"memories": []}'
+    PLAN_HINT = "写她今天的安排"
+    PLAN_ANSWER = "上午练习，下午休息。"
 
     def __init__(
         self, *replies: str | Exception | Callable[[str], str], gate: asyncio.Event | None = None
@@ -557,6 +560,7 @@ class FakeBackgroundLLM:
         self._replies = list(replies)
         self._gate = gate
         self.prompts: list[list[ChatMessage]] = []
+        self.plan_prompts: list[list[ChatMessage]] = []
 
     async def stream(
         self,
@@ -565,6 +569,13 @@ class FakeBackgroundLLM:
         *,
         forbid_calls: bool = False,
     ) -> AsyncIterator[Streamed]:
+        # Her day plan (「每日行程」): a background model call of its own, answered here without
+        # taking a scripted reply, so the replies scripted for memories stay in their order.
+        if self.PLAN_HINT in "\n".join(m.content for m in messages):
+            self.plan_prompts.append(list(messages))
+            for i in range(0, len(self.PLAN_ANSWER), 7):
+                yield self.PLAN_ANSWER[i : i + 7]
+            return
         self.prompts.append(list(messages))
         reply = self._replies.pop(0) if self._replies else self.NOTHING
         if callable(reply):

@@ -109,7 +109,7 @@ from eidolon.config import (
     with_proxy_password,
 )
 from eidolon.data_access import Database
-from eidolon.affinity import Days, Judged
+from eidolon.affinity import Judged
 from eidolon.affinity_judge import ModelAffinityJudge
 from eidolon.emotion import EmotionJudging, ModelEmotionJudge
 from eidolon.image_generation import (

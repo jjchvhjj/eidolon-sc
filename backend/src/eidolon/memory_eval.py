@@ -80,6 +80,8 @@ class StartingMemory:
     text: str
     superseded_by: str | None = None
     """The key of the starting memory that superseded it, written down after it."""
+    private: bool = False
+    """Whether it is visible only to its source character (ADR-0002 revision)."""
 
 
 @dataclass(frozen=True)
@@ -184,7 +186,7 @@ def load_memory_eval(path: Path, characters: Mapping[str, Character]) -> MemoryE
 _CASE_FIELDS = {"id", "category", "character", "memories", "history", "said", "note", "reviewed"}
 _EXTRACTION_FIELDS = _CASE_FIELDS | {"reply", "must", "must_not", "supersedes", "keeps", "nothing"}
 _RECALL_FIELDS = _CASE_FIELDS | {"found", "not_found"}
-_MEMORY_FIELDS = {"key", "source", "text", "superseded_by"}
+_MEMORY_FIELDS = {"key", "source", "text", "superseded_by", "private"}
 
 
 class _Case:
@@ -237,7 +239,7 @@ def _starting(entry: dict, case_id: str, characters: Mapping[str, Character]) ->
             raise MemoryEvalError(f"{where}里有不认识的项 {'、'.join(sorted(unknown))}")
         memory = StartingMemory(
             _text(m, "key", where), _text(m, "source", where), _text(m, "text", where),
-            m.get("superseded_by"),
+            m.get("superseded_by"), m.get("private") is True,
         )
         if memory.source not in characters:
             raise MemoryEvalError(
@@ -603,7 +605,7 @@ class _Scratch:
         self.user = (await self._store.create_user("评测用的制作人")).id
         for memory in memories:
             superseded = [m.text for m in memories if m.superseded_by == memory.key]
-            model = _ScriptedBackground(memory.text, superseded)
+            model = _ScriptedBackground(memory.text, superseded, private=memory.private)
             await self.take_turn(
                 memory.source, model, (), memory.text, _reply_message(0, "はい", "好的"),
             )
@@ -640,9 +642,12 @@ class _ScriptedBackground:
     `superseded` by the numbers it is shown them under; those it is not shown are listed
     in `unseen`."""
 
-    def __init__(self, text: str | None, superseded: Sequence[str] = ()) -> None:
+    def __init__(
+        self, text: str | None, superseded: Sequence[str] = (), private: bool = False
+    ) -> None:
         self._text = text
         self._superseded = superseded
+        self._private = private
         self.unseen: list[str] = []
 
     async def stream(
@@ -661,7 +666,10 @@ class _ScriptedBackground:
         }
         self.unseen = [t for t in self._superseded if t not in shown]
         supersedes = [shown[t] for t in self._superseded if t in shown]
-        written = [{"text": self._text, "supersedes": supersedes}] if self._text else []
+        entry: dict[str, object] = {"text": self._text, "supersedes": supersedes}
+        if self._private:
+            entry["private"] = True
+        written = [entry] if self._text else []
         yield json.dumps({"memories": written}, ensure_ascii=False)
 
     async def aclose(self) -> None:
@@ -807,4 +815,3 @@ def report(results: MemoryEvalResults, summary: dict) -> str:
             f"{verdict}　想起了：{found}{problems}"
         )
     return "\n".join(lines)
-
