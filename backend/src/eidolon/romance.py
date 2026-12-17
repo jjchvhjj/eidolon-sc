@@ -18,7 +18,7 @@ ROMANCE_LINE = (
 
 _SCHEMA = """
 CREATE TABLE IF NOT EXISTS romance_on (
-    user_id TEXT NOT NULL REFERENCES users(id),
+    user_id TEXT NOT NULL,
     character_id TEXT NOT NULL,
     PRIMARY KEY (user_id, character_id)
 );
@@ -50,8 +50,27 @@ def romance_lines() -> list[str]:
     return [ROMANCE_LINE]
 
 
+_REBUILD = """
+CREATE TABLE romance_on_without_fk (
+    user_id TEXT NOT NULL,
+    character_id TEXT NOT NULL,
+    PRIMARY KEY (user_id, character_id)
+);
+INSERT INTO romance_on_without_fk SELECT * FROM romance_on;
+DROP TABLE romance_on;
+ALTER TABLE romance_on_without_fk RENAME TO romance_on;
+"""
+
+
 def _open(db: sqlite3.Connection) -> None:
     db.executescript(_SCHEMA)
+    row = db.execute(
+        "SELECT sql FROM sqlite_master WHERE type = 'table' AND name = 'romance_on'"
+    ).fetchone()
+    if row is not None and row[0] and "REFERENCES users" in row[0]:
+        # 世界线: a user's switch is kept by scope id (the user, or the user and the line),
+        # no row in `users`; drop that foreign key once.
+        db.executescript(_REBUILD)
 
 
 def _on(db: sqlite3.Connection, user_id: str, character_id: str) -> bool:

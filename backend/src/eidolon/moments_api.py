@@ -15,6 +15,7 @@ from fastapi.responses import JSONResponse
 from pydantic import BaseModel
 
 from eidolon.assembly import Backend
+from eidolon.memory import memory_scope
 from eidolon.moments import AlreadyCommented, CommentInvalid, MomentsOff, NoMoment
 from eidolon.sessions import UserId
 
@@ -27,6 +28,12 @@ class CommentInput(BaseModel):
     """The producer's comment on a moment, as he wrote it."""
 
     text: str
+
+
+async def scope_of(backend: Backend, user_id: str) -> str:
+    """The id moments keep the user's data by, for the worldline in effect now."""
+    worldline = await backend.worldlines.current(user_id)
+    return memory_scope(user_id, worldline)
 
 
 def add_moment_routes(app: FastAPI, backend: Backend) -> None:
@@ -42,34 +49,34 @@ def add_moment_routes(app: FastAPI, backend: Backend) -> None:
     async def timeline(user_id: UserId) -> dict:
         """The user's moments that have shown within the last 30 days, the latest first."""
         map_site = backend.moments.map_site
-        return {"moments": [m.shown(map_site) for m in await backend.moments.timeline(user_id)]}
+        return {"moments": [m.shown(map_site) for m in await backend.moments.timeline(await scope_of(backend, user_id))]}
 
     @app.get("/api/moments/unseen")
     async def unseen(user_id: UserId) -> dict:
         """Whether a moment, or her reply to his comment, has shown since he last read the
         timeline (`/api/moments`), on any device."""
-        return {"unseen": await backend.moments.unseen(user_id)}
+        return {"unseen": await backend.moments.unseen(await scope_of(backend, user_id))}
 
     @app.get("/api/moments/{moment_id}/image")
     async def read_picture(moment_id: int, user_id: UserId) -> Response:
-        image = await backend.moments.picture(user_id, moment_id)
+        image = await backend.moments.picture(await scope_of(backend, user_id), moment_id)
         if image is None:
             raise HTTPException(404, "配图不存在")
         return Response(image, media_type="image/webp", headers=_PICTURE_CACHE)
 
     @app.put("/api/moments/{moment_id}/like", status_code=204)
     async def like(moment_id: int, user_id: UserId) -> None:
-        await backend.moments.like(user_id, moment_id, True)
+        await backend.moments.like(await scope_of(backend, user_id), moment_id, True)
 
     @app.delete("/api/moments/{moment_id}/like", status_code=204)
     async def unlike(moment_id: int, user_id: UserId) -> None:
-        await backend.moments.like(user_id, moment_id, False)
+        await backend.moments.like(await scope_of(backend, user_id), moment_id, False)
 
     @app.post("/api/moments/{moment_id}/comment", status_code=201)
     async def comment(moment_id: int, body: CommentInput, user_id: UserId) -> dict:
         """The comment, as it is kept."""
         try:
-            return (await backend.moments.comment(user_id, moment_id, body.text)).shown()
+            return (await backend.moments.comment(await scope_of(backend, user_id), moment_id, body.text)).shown()
         except CommentInvalid:
             raise HTTPException(422, "评论需要 1 到 140 个字") from None
         except AlreadyCommented:
@@ -77,4 +84,4 @@ def add_moment_routes(app: FastAPI, backend: Backend) -> None:
 
     @app.delete("/api/moments/{moment_id}/comment", status_code=204)
     async def uncomment(moment_id: int, user_id: UserId) -> None:
-        await backend.moments.uncomment(user_id, moment_id)
+        await backend.moments.uncomment(await scope_of(backend, user_id), moment_id)

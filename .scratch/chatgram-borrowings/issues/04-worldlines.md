@@ -45,7 +45,18 @@
 - 新测试 `tests/test_worldline_memories.py`：主线记一条（CAT）→ 切新线 `GET /api/memories` = [] → 新线记一条（TRIP）→ 切回主线只剩 CAT。
 - 验证：全量 `pytest -n auto` **2155 passed**（含 reembed 回归）。
 
-### 尚未做：动态的世界线隔离
+### 已做（2026-12-17）：动态 + 恋爱模式 的世界线隔离
+
+- `store.InTouch` 多 `worldline: str = "main"`；`read_in_touch` SQL 按 (user, character, worldline) 分组返回。
+- `moments.py`：引入 `memory_scope / scope_user`；`_unplanned` 以 `memory_scope(each.user_id, each.worldline)` 为键；`_standing` 里 limits / switched_on / affinity 用 `scope_user(...)` 读（用户级）；`switch_of` 规范化到真实用户；`_plan` / `_post` 的 `schedules.done_on` 与 `activity.begin` 用 `scope_user(plan.user_id)`；`tier_up`（engine 的升档 listener）由 engine 传 scope；`moments_api.py` 全部路由传 `scope_of(backend, user_id)`。
+- engine `_keep` 的 tier_up listener 现在传 `memory_scope(conversation.user_id, conversation.worldline_id)`。
+- **FK**：moments / moment_plans / moment_users / moments_off 的 `REFERENCES users(id)` → `_open` 里在 `PRAGMA foreign_keys=OFF` 期间重建（`*_without_fk` → 复制 → DROP 旧 → rename → 重建索引）。需要关 FK：这几个是父表（moment_circle 等引用 moments），直接 DROP 会违反外键。
+- `romance.py`：`romance_on.user_id` 改用作用域（schema 不再 REFERENCES users），`_open` 迁移重建；engine 的 `self._romance.on(...)` 传 `memory_scope(...)`；`account_api` 的 `/api/romance` GET/PUT 用 scope → 恋爱模式按世界线分开。
+- 测试：`tests/test_worldline_moments.py`（主线 moment 只在主线 `/api/moments` 可见，切别的线看不到；别的线的 moment 只在别的线可见）；`test_romance_mode.py` 加 `test_romance_mode_is_per_worldline`。
+- 验证：8 项 worldline 相关测试 passed；全量 `pytest -n auto` 2156 passed，1 个计时 flaky（`test_fish_segments`，单跑 passed）。
+- 已知的降级（非主线里）：moments 的 `_her_now.read(scope,…)` 读不到真实用户的 profile / 日程 / 天气等（这些还是按真实 user_id 存的）——动态内容会少些上下文，但不会串线。
+
+### 原计划：动态的世界线隔离
 
 - `memories` / `memory_vectors` / `moments`（含 moment_plans、moment_users 等）还没按 worldline 分。
 - 计划：给这些表加 `worldline_id TEXT NOT NULL DEFAULT 'main'`；把 `worldline` 参数穿过 `Memories` / `Moments` 的 facade（engine 从 `conversation.worldline_id` 取；app 从 `backend.worldlines.current(user_id)` 取）；相应 SQL 加过滤、insert 写入；`read_in_touch` / `_unplanned` 等按 (user, worldline) 分组；背景任务（moments 排程、reach_outs 的 `current_conversations()`）对每条线的对话各自处理。

@@ -464,6 +464,8 @@ class InTouch:
     character_id: str
     has_turns: bool
     last_contact: datetime | None
+    worldline: str = "main"
+    """The worldline (「世界线」) of the conversations it is read from."""
 
 
 @dataclass(frozen=True)
@@ -1773,22 +1775,22 @@ def read_in_touch(db: sqlite3.Connection, user_id: str | None = None) -> list[In
     only = " AND c.user_id = :user" if user_id is not None else ""
     users = f"JOIN users u ON u.id = c.user_id AND u.banned_at IS NULL{only}"
     turns = db.execute(
-        "SELECT c.user_id, c.character_id, MAX(m.created_at) FROM conversations c"
+        "SELECT c.user_id, c.character_id, c.worldline_id, MAX(m.created_at) FROM conversations c"
         f" {users} LEFT JOIN messages m ON m.conversation_id = c.id"
-        " GROUP BY c.user_id, c.character_id",
+        " GROUP BY c.user_id, c.character_id, c.worldline_id",
         {"user": user_id},
     ).fetchall()
-    calls: dict[tuple[str, str], list[tuple[str, float]]] = {}
-    for user, character, connected_at, duration_s in db.execute(
-        "SELECT c.user_id, c.character_id, k.connected_at, k.duration_s FROM calls k"
+    calls: dict[tuple[str, str, str], list[tuple[str, float]]] = {}
+    for user, character, worldline, connected_at, duration_s in db.execute(
+        "SELECT c.user_id, c.character_id, c.worldline_id, k.connected_at, k.duration_s FROM calls k"
         f" JOIN conversations c ON c.id = k.conversation_id {users}",
         {"user": user_id},
     ):
-        calls.setdefault((user, character), []).append((connected_at, duration_s))
+        calls.setdefault((user, character, worldline), []).append((connected_at, duration_s))
     return [
         InTouch(user, character, last_turn is not None,
-                _last_contact(last_turn, calls.get((user, character), [])))
-        for user, character, last_turn in turns
+                _last_contact(last_turn, calls.get((user, character, worldline), [])), worldline)
+        for user, character, worldline, last_turn in turns
     ]
 
 

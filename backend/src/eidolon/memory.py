@@ -203,6 +203,11 @@ def memory_scope(user_id: str, worldline: str | None) -> str:
     return f"{user_id}::{worldline}"
 
 
+def scope_user(scope: str) -> str:
+    """The user's own id, from a scope id memories keep a worldline's by (`memory_scope`)."""
+    return scope.split("::", 1)[0]
+
+
 class Memories:
     """Every user's memories."""
 

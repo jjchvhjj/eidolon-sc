@@ -51,6 +51,7 @@ from eidolon.own_keys import NO_PHOTOS, BroughtKeys, OwnKeyRejected, named_servi
 from eidolon.price_catalog import describe_offer, describe_provider, describe_thinking
 from eidolon.moments import MomentsOff
 from eidolon.daily_life import UnknownFeature
+from eidolon.memory import memory_scope
 from eidolon.reach_outs import ReachOutsOff
 from eidolon.store import LastSignInMethod
 from eidolon.throttle import Throttle
@@ -433,15 +434,17 @@ def add_account_routes(app: FastAPI, backend: Backend) -> None:
 
     @app.get("/api/romance")
     async def get_romance(user_id: UserId) -> dict:
-        """The characters romance mode (「恋爱模式」) is on for."""
-        return {"on": await backend.romance.on_for(user_id)}
+        """The characters romance mode (「恋爱模式」) is on for in the worldline in effect."""
+        scope = memory_scope(user_id, await backend.worldlines.current(user_id))
+        return {"on": await backend.romance.on_for(scope)}
 
     @app.put("/api/romance/{character_id}", status_code=204)
     async def switch_romance(character_id: str, body: RomanceSwitch, user_id: UserId) -> None:
         """Turn romance mode (「恋爱模式」) for one character on or off."""
         if character_id not in backend.characters:
             raise HTTPException(404, "角色不存在")
-        await backend.romance.switch(user_id, character_id, body.on)
+        scope = memory_scope(user_id, await backend.worldlines.current(user_id))
+        await backend.romance.switch(scope, character_id, body.on)
 
     @app.delete("/api/account/sign-in-methods/{provider}", status_code=204)
     async def unlink(provider: str, user_id: UserId) -> None:

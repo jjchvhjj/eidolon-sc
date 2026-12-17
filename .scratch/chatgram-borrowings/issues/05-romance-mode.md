@@ -11,7 +11,7 @@
 - [x] 开着时进提示词（回合 + 主动搭话）；不改人设、好感度档位、记忆
 - [x] 前端：新设置类「恋爱模式」`/settings/romance`：选角色 + 开关
 - [x] 测试：开着提示词有、关着没有；按角色隔离
-- [ ] 按世界线：等票 04 世界线做完再接（目前开关只有 user+character）
+- [x] 按世界线：romance_on.user_id 用 `memory_scope(user_id, worldline)`；engine 与 `/api/romance` 都传 scope（`_open` 迁移删掉它的 users 外键）
 
 ## Comments
 

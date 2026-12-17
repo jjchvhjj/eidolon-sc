@@ -132,7 +132,7 @@ from eidolon.judge import JudgeError
 from eidolon.her_now import HerNow, KnownNow, Occasion
 from eidolon.her_weather import HerWeather, KnownWeather
 from eidolon.llm import ChatLLM, ChatMessage, Reasoning, Tool, ToolCall, TurnLLMs
-from eidolon.memory import Memories, last_turn_query
+from eidolon.memory import Memories, last_turn_query, memory_scope
 from eidolon.own_keys import OwnKeyFailed
 from eidolon.photos import CANNOT_SEND, NOT_RECEIVED, Eligibility, Photos, photo_turn
 from eidolon.recent_moments import moments_section
@@ -756,7 +756,10 @@ class ConversationEngine:
                     exc_info=True,
                 )
         romance = (
-            await self._romance.on(conversation.user_id, conversation.character_id)
+            await self._romance.on(
+                memory_scope(conversation.user_id, conversation.worldline_id),
+                conversation.character_id,
+            )
             if self._romance is not None else False
         )
         cools = await self._cools(conversation, judged)
@@ -943,7 +946,10 @@ class ConversationEngine:
         )
         moments = _moments_told(known, now, timezone, affinity)
         romance = (
-            await self._romance.on(conversation.user_id, conversation.character_id)
+            await self._romance.on(
+                memory_scope(conversation.user_id, conversation.worldline_id),
+                conversation.character_id,
+            )
             if self._romance is not None else False
         )
         prompt = self._prompt(
@@ -1127,7 +1133,10 @@ class ConversationEngine:
         if change is not None and change.up and change.tier_changed:
             for listener in self._tier_up_listeners:
                 try:
-                    await listener(conversation.user_id, conversation.character_id)
+                    await listener(
+                        memory_scope(conversation.user_id, conversation.worldline_id),
+                        conversation.character_id,
+                    )
                 except Exception:
                     log.exception("a tier-up listener failed")
         if photo.id is not None and self._photos is not None:

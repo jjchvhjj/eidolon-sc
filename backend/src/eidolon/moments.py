@@ -114,7 +114,7 @@ from eidolon.her_now import HerNow
 from eidolon.housekeeping import in_batches
 from eidolon.live_config import LiveConfig
 from eidolon.llm import ChatMessage, Streamed
-from eidolon.memory import Memories, last_turn_query
+from eidolon.memory import Memories, last_turn_query, memory_scope, scope_user
 from eidolon.moment_draws import (
     CHANCES,
     KEPT_APART,
@@ -573,7 +573,7 @@ class Moments:
         where the deployer has them off."""
         if not self._config.moments.enabled:
             return None
-        return await self._db.read(read_switched_on, user_id)
+        return await self._db.read(read_switched_on, scope_user(user_id))
 
     async def switch(self, user_id: str, on: bool) -> None:
         """Switch the user's own switch on or off, from the next tick; raise `MomentsOff`
@@ -710,7 +710,7 @@ class Moments:
         unplanned = await self._db.read(self._unplanned, day, now, affinity_on)
         for user_id, tiers in unplanned.items():
             try:
-                jobs = await self._schedules.done_on(user_id, day)
+                jobs = await self._schedules.done_on(scope_user(user_id), day)
                 eligible = [
                     Eligible(
                         id, tier, is_birthday(self._characters[id].birthday, day),
@@ -734,7 +734,7 @@ class Moments:
         read through `db`."""
         in_touch: dict[str, list[InTouch]] = {}
         for each in read_in_touch(db):
-            in_touch.setdefault(each.user_id, []).append(each)
+            in_touch.setdefault(memory_scope(each.user_id, each.worldline), []).append(each)
         planned = {
             user_id
             for (user_id,) in db.execute(
@@ -760,16 +760,17 @@ class Moments:
         already; her affinity only while it is `affinity_on`."""
         if in_touch is None:
             in_touch = read_in_touch(db, user_id)
-        limits = read_user_limits(db, user_id)
+        real = scope_user(user_id)
+        limits = read_user_limits(db, real)
         contacts = [t.last_contact for t in in_touch if t.last_contact is not None]
         active = (
             bool(contacts) and now - max(contacts) <= ACTIVE
             and (limits is None or limits.turns_per_hour != 0)
-            and read_switched_on(db, user_id)
+            and read_switched_on(db, real)
         )
         tiers: dict[str, Tier | None] = {
             t.character_id: _tier(
-                self._affinities.read_status(db, user_id, t.character_id)
+                self._affinities.read_status(db, real, t.character_id)
                 if affinity_on else None
             )
             for t in in_touch if t.has_turns and t.character_id in self._characters
@@ -786,7 +787,7 @@ class Moments:
         now = self._clock()
         jobs: list[DayJob] = []
         if plan.kind == "work":
-            jobs = (await self._schedules.done_on(plan.user_id, plan.day)).get(
+            jobs = (await self._schedules.done_on(scope_user(plan.user_id), plan.day)).get(
                 plan.character_id, []
             )
             if jobs and jobs[-1].done_at > now:  # scheduled more since it was planned
@@ -798,7 +799,7 @@ class Moments:
         weather = await self._weathers.at(now)
         material = await self._material(plan, character, now, weather, jobs)
         recording = self._activity.begin(
-            "moment", plan.user_id, plan.character_id, own_llm=False, exempt=False
+            "moment", scope_user(plan.user_id), plan.character_id, own_llm=False, exempt=False
         )
         lease = self._config.lease()
         try:
@@ -920,7 +921,7 @@ class Moments:
             return
         material = await self._reply_material(due, before, now)
         recording = self._activity.begin(
-            "moment_reply", due.user_id, due.character_id, own_llm=False, exempt=False
+            "moment_reply", scope_user(due.user_id), due.character_id, own_llm=False, exempt=False
         )
         lease = self._config.lease()
         try:
@@ -1154,8 +1155,74 @@ def _tier(status: Status | None) -> Tier | None:
     return status.tier
 
 
+_REBUILD_MOMENTS = """
+CREATE TABLE moments_without_fk (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    user_id TEXT NOT NULL,
+    character_id TEXT NOT NULL,
+    ja TEXT NOT NULL,
+    zh TEXT NOT NULL,
+    image TEXT,
+    place_id TEXT,
+    place_name TEXT,
+    place_lat REAL,
+    place_lon REAL,
+    weather TEXT,
+    temperature INTEGER,
+    day TEXT NOT NULL,
+    posted_at TEXT NOT NULL
+);
+INSERT INTO moments_without_fk SELECT * FROM moments;
+DROP TABLE moments;
+ALTER TABLE moments_without_fk RENAME TO moments;
+CREATE INDEX IF NOT EXISTS moments_by_user ON moments(user_id, posted_at);
+
+CREATE TABLE moment_plans_without_fk (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    user_id TEXT NOT NULL,
+    character_id TEXT NOT NULL,
+    day TEXT NOT NULL,
+    due_at TEXT NOT NULL,
+    kind TEXT NOT NULL,
+    birthday INTEGER NOT NULL
+);
+INSERT INTO moment_plans_without_fk SELECT * FROM moment_plans;
+DROP TABLE moment_plans;
+ALTER TABLE moment_plans_without_fk RENAME TO moment_plans;
+CREATE INDEX IF NOT EXISTS moment_plans_by_time ON moment_plans(due_at);
+
+CREATE TABLE moment_users_without_fk (
+    user_id TEXT PRIMARY KEY,
+    planned_day TEXT,
+    opened_at TEXT
+);
+INSERT INTO moment_users_without_fk SELECT * FROM moment_users;
+DROP TABLE moment_users;
+ALTER TABLE moment_users_without_fk RENAME TO moment_users;
+
+CREATE TABLE moments_off_without_fk (user_id TEXT PRIMARY KEY);
+INSERT INTO moments_off_without_fk SELECT * FROM moments_off;
+DROP TABLE moments_off;
+ALTER TABLE moments_off_without_fk RENAME TO moments_off;
+"""
+
+
 def _open(db: sqlite3.Connection) -> None:
     db.executescript(_SCHEMA)
+    sql = [
+        row[0] or "" for row in db.execute(
+            "SELECT sql FROM sqlite_master WHERE type = 'table'"
+            " AND name IN ('moments', 'moment_plans', 'moment_users', 'moments_off')"
+        )
+    ]
+    if any("REFERENCES users" in each for each in sql):
+        # 世界线: a user's moments and plans are kept by a scoped id (the user, or the user and
+        # the line), which is no row in `users`; drop those foreign keys once.
+        db.execute("PRAGMA foreign_keys = OFF")
+        try:
+            db.executescript(_REBUILD_MOMENTS)
+        finally:
+            db.execute("PRAGMA foreign_keys = ON")
 
 
 def _switch(db: sqlite3.Connection, user_id: str, on: bool) -> None:

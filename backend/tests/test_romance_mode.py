@@ -40,3 +40,26 @@ async def test_romance_mode_takes_a_known_character_and_a_session(make_client: C
     assert (await client.put("/api/romance/nobody", json={"on": True})).status_code == 404
     assert (await stranger.put("/api/romance/mano", json={"on": True})).status_code == 401
     assert stranger is not None
+
+
+async def test_romance_mode_is_per_worldline(make_client: ClientFactory):
+    llm = FakeLLM(*[REPLY] * 4)
+    client = make_client(llm)
+    conversation = await start_conversation(client)
+    await client.put("/api/romance/mano", json={"on": True})
+    await send_turn(client, conversation, "你好")
+    assert ROMANCE in context_of(llm.prompts[-1])
+
+    line = (await client.post("/api/worldlines", json={"name": "另一条"})).json()
+    await client.post(f"/api/worldlines/{line['id']}/switch")
+    assert (await client.get("/api/romance")).json() == {"on": []}
+    other = await start_conversation(client)
+    await send_turn(client, other, "你好")
+    assert ROMANCE not in context_of(llm.prompts[-1])
+
+    await client.put("/api/romance/mano", json={"on": True})
+    await send_turn(client, other, "你好")
+    assert ROMANCE in context_of(llm.prompts[-1])
+
+    await client.post("/api/worldlines/main/switch")
+    assert (await client.get("/api/romance")).json() == {"on": ["mano"]}
