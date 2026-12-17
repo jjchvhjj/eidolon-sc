@@ -69,6 +69,7 @@ from eidolon.dashboard import add_dashboard_routes
 from eidolon.data_package_api import add_data_package_routes
 from eidolon.admin_users_api import add_admin_user_routes
 from eidolon.admin_config_api import add_admin_config_routes
+from eidolon.admin_judge_api import add_admin_judge_routes
 from eidolon.admin_prices_api import add_admin_price_routes
 from eidolon.announcements_api import add_announcement_routes
 from eidolon.gifts_api import add_gift_routes
@@ -473,6 +474,7 @@ def create_app(backend: Backend) -> FastAPI:
     add_admin_backup_routes(app, backend)
     add_admin_user_routes(app, backend)
     add_admin_config_routes(app, backend)
+    add_admin_judge_routes(app, backend)
     add_admin_price_routes(app, backend)
     add_announcement_routes(app, backend)
     add_city_routes(app, backend)
@@ -810,6 +812,8 @@ def create_app(backend: Backend) -> FastAPI:
                         if isinstance(event, SegmentComplete | SpeechDelta | TurnJudged):
                             continue
                         yield _sse(shown(event))
+                    # 关键词延时搭话：这一回合里她说要去忙了，就过两小时问问。
+                    await backend.reach_outs.said(conversation, body.text)
 
         return _TurnResponse(events(), lambda: outcome.over(cut_short_by_failure=False))
 

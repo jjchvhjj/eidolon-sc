@@ -23,6 +23,7 @@ import {
   PhoneIcon,
   ProfileIcon,
   ReachOutsIcon,
+  RomanceIcon,
   SignInIcon,
   StatsIcon,
 } from "@/theme/icons";
@@ -34,6 +35,7 @@ const ICONS = {
   memories: MemoriesIcon,
   "her-view": HerViewIcon,
   "daily-life": DailyLifeIcon,
+  romance: RomanceIcon,
   stats: StatsIcon,
   call: PhoneIcon,
   "reach-outs": ReachOutsIcon,

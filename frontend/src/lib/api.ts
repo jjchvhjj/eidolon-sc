@@ -549,6 +549,22 @@ export async function switchDailyLife(feature: DailyLifeFeature, on: boolean): P
   );
 }
 
+/** The characters romance mode (「恋爱模式」) is on for. */
+export async function getRomanceMode(): Promise<string[]> {
+  return (await json<{ on: string[] }>(await api("/api/romance"))).on;
+}
+
+/** Turn romance mode (「恋爱模式」) for one character on or off. */
+export async function switchRomanceMode(characterId: string, on: boolean): Promise<void> {
+  await expectNoContent(
+    await api(`/api/romance/${encodeURIComponent(characterId)}`, {
+      method: "PUT",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({ on }),
+    }),
+  );
+}
+
 /** Stop signing in with the identity at `provider`; refused for the last one. */
 export async function unlinkSignInMethod(provider: Provider): Promise<void> {
   await expectNoContent(await api(`/api/account/sign-in-methods/${provider}`, { method: "DELETE" }));

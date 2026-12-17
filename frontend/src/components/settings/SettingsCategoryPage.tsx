@@ -6,6 +6,7 @@ import { AppearanceSettings } from "@/components/AppearanceSettings";
 import { CallSettings } from "@/components/CallSettings";
 import { DataPackageSettings } from "@/components/DataPackageSettings";
 import { DailyLifeSettings } from "@/components/DailyLifeSettings";
+import { RomanceSettings } from "@/components/RomanceSettings";
 import { DeleteAccount } from "@/components/DeleteAccount";
 import { HerViewSettings } from "@/components/HerViewSettings";
 import { MemoriesSettings } from "@/components/MemoriesSettings";
@@ -24,6 +25,7 @@ const PANELS: Record<Exclude<SettingsCategory, "memories" | "stats">, ReactNode>
   profile: <ProducerProfileSettings />,
   "her-view": <HerViewSettings />,
   "daily-life": <DailyLifeSettings />,
+  romance: <RomanceSettings />,
   call: <CallSettings />,
   "reach-outs": <ReachOutsSettings />,
   moments: <MomentsSettings />,

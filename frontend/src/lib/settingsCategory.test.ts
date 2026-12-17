@@ -40,7 +40,7 @@ describe("一级列表有哪几类", () => {
 
   it("账号里没有搭话、朋友圈（部署者没开）时没有这两类，别的照旧", () => {
     expect(settingsGroups({ reachOuts: null, moments: null })).toEqual([
-      ["profile", "memories", "her-view", "daily-life", "stats"],
+      ["profile", "memories", "her-view", "daily-life", "romance", "stats"],
       ["call", "appearance", "own-keys"],
       ["sign-in", "data-package"],
       ["about"],

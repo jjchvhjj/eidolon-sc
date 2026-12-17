@@ -122,6 +122,12 @@ PRODUCER_NOT_LIKED = "制作人没有赞这条。"
 HER_BIRTHDAY = "今天是你的生日，这条围绕你的生日写。"
 """What she is told on her birthday, in Tokyo, beside what the day tells her."""
 
+TIER_UP = (
+    "今天你和制作人的关系到了一个新的阶段——比昨天更近了一点。这条就写这份心情："
+    "最近让你觉得他一直把你放在心上的小事；不用点破，也别写「好感度」「等级」这些词。"
+)
+"""What she is told when her affinity rose to another tier (「升档」) that day."""
+
 JOBS_OPENING = "# 今天做完的工作\n制作人今天给你排的、你都做完了："
 SEEDS_OPENING = "# 日常的素材\n下面是你资料里的几条，可以拿来当由头，也可以不用："
 RECENT_OPENING = "# 你最近发的朋友圈\n最新的在前："
@@ -252,6 +258,7 @@ class PostMaterial:
     jobs: Sequence[str] = ()
     circle: Sequence[Member] = ()
     compositions: Sequence[Composition] = ()
+    tier_up: bool = False
 
 
 @dataclass(frozen=True)
@@ -325,6 +332,8 @@ def post_prompt(material: PostMaterial) -> list[ChatMessage]:
     told = ["\n".join(material.now)]
     if material.birthday:
         told.append(HER_BIRTHDAY)
+    if material.tier_up:
+        told.append(TIER_UP)
     if material.jobs:
         told.append("\n".join([JOBS_OPENING, *(f"- {job}" for job in material.jobs)]))
     if material.seeds:

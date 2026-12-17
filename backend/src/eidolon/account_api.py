@@ -244,6 +244,12 @@ class DailyLifeSwitch(BaseModel):
     on: StrictBool
 
 
+class RomanceSwitch(BaseModel):
+    """The user's own switch for romance mode (「恋爱模式」) with one character."""
+
+    on: StrictBool
+
+
 class Consent(BaseModel):
     """Agreeing to the privacy policy and terms of use, and saying they are 13 or older."""
 
@@ -424,6 +430,18 @@ def add_account_routes(app: FastAPI, backend: Backend) -> None:
             await backend.daily_life.switch(user_id, feature, body.on)
         except UnknownFeature:
             raise HTTPException(404, "没有这一项") from None
+
+    @app.get("/api/romance")
+    async def get_romance(user_id: UserId) -> dict:
+        """The characters romance mode (「恋爱模式」) is on for."""
+        return {"on": await backend.romance.on_for(user_id)}
+
+    @app.put("/api/romance/{character_id}", status_code=204)
+    async def switch_romance(character_id: str, body: RomanceSwitch, user_id: UserId) -> None:
+        """Turn romance mode (「恋爱模式」) for one character on or off."""
+        if character_id not in backend.characters:
+            raise HTTPException(404, "角色不存在")
+        await backend.romance.switch(user_id, character_id, body.on)
 
     @app.delete("/api/account/sign-in-methods/{provider}", status_code=204)
     async def unlink(provider: str, user_id: UserId) -> None:

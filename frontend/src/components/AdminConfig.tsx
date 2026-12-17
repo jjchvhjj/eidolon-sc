@@ -14,6 +14,7 @@ import { EffortField, ExtraBodyField, useEffortHint } from "@/components/app/Rea
 import { OpenFormProvider, useOpenForm } from "@/components/admin/OpenForm";
 import { AdminSponsor } from "@/components/admin/AdminSponsor";
 import { ResetCardGrants } from "@/components/admin/ResetCardGrants";
+import { JudgeTest } from "@/components/admin/JudgeTest";
 import { useSubmitCheck } from "@/components/admin/useSubmitCheck";
 import { AdminPrices } from "@/components/AdminPrices";
 import { Alert, AlertDescription, AlertTitle } from "@/components/ui/alert";
@@ -125,6 +126,7 @@ export function AdminConfig({ initialTab }: { initialTab: ConfigTab }) {
                 {TAB_ITEMS[name].map((item) => (
                   <ItemCard key={item} name={item} config={config} onChange={setConfig}>
                     {item === "affinity" && <ResetCardGrants isOn={isOn(config.affinity)} />}
+                    {item === "judge" && <JudgeTest />}
                   </ItemCard>
                 ))}
                 {name === "sponsor" && <AdminSponsor />}

@@ -134,8 +134,9 @@ _SEASONS: dict[int, Season] = {
 """The season of each month in Tokyo."""
 
 
-Kind = Literal["daily", "work"]
-"""Whether a moment is of her everyday or of her jobs done that day."""
+Kind = Literal["daily", "work", "tier_up"]
+"""Whether a moment is of her everyday, of her jobs done that day, or of her affinity
+rising to another tier (「升档」)."""
 
 
 @dataclass(frozen=True)

@@ -38,7 +38,7 @@ import logging
 import sqlite3
 from collections.abc import Callable, Mapping
 from dataclasses import dataclass
-from datetime import datetime, time, timedelta
+from datetime import UTC, datetime, time, timedelta
 from zoneinfo import ZoneInfo
 
 from eidolon.activity import ActivityLog, read_reached_out_since
@@ -85,6 +85,13 @@ NIGHT = (time(22), time(8))
 MORNING = timedelta(hours=2)
 """How long after the night ends her time put off to the morning may be."""
 
+KEYWORD_DELAY = timedelta(hours=2)
+"""「关键词延时搭话」: how long after the user said they are off to be busy she looks in."""
+
+KEYWORDS = ("去忙", "先忙", "要忙了", "去开会", "要开会", "开会去", "去工作", "上工了")
+"""What the user says that says they are about to be busy (「关键词延时搭话」); the first
+of them in the message is the one."""
+
 _SCHEMA = """
 -- When she is to reach out in a conversation (GLOSSARY.md「搭话」): the last contact it was
 -- drawn for (`contact_at`), and where in her tier's range (`place`, from 0 to 1). The other
@@ -101,6 +108,18 @@ CREATE TABLE IF NOT EXISTS reach_out_schedules (
 CREATE TABLE IF NOT EXISTS reach_outs_off (
     user_id TEXT PRIMARY KEY REFERENCES users(id)
 );
+
+-- 「关键词延时搭话」: a thing the user said that says they are about to be busy, and when she
+-- is to look in about it.
+CREATE TABLE IF NOT EXISTS reach_out_keywords (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    conversation_id TEXT NOT NULL REFERENCES conversations(id),
+    keyword TEXT NOT NULL,
+    said TEXT NOT NULL,
+    said_at TEXT NOT NULL,
+    due_at TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS reach_out_keywords_by_time ON reach_out_keywords(due_at);
 """
 
 
@@ -129,6 +148,18 @@ class _Schedule:
     place: float
     morning: float | None
     due_at: str | None
+
+
+@dataclass(frozen=True)
+class _KeywordTask:
+    """A keyword-triggered reach-out waiting for its time, as `reach_out_keywords` keeps it."""
+
+    id: int
+    conversation_id: str
+    keyword: str
+    said: str
+    said_at: datetime
+    due_at: datetime
 
 
 @dataclass(frozen=True)
@@ -192,7 +223,8 @@ class ReachOuts:
             return
         now = self._clock()
         due: list[_Due] = []
-        for current in await self._store.current_conversations():
+        currents = await self._store.current_conversations()
+        for current in currents:
             try:
                 if (found := await self._due(current, now)) is not None:
                     due.append(found)
@@ -204,6 +236,107 @@ class ReachOuts:
                     await self._reach_out(found, now)
             except Exception:
                 log.exception("reaching out in conversation %s failed", found.conversation.id)
+        await self._keyword_due({each.conversation.id: each for each in currents}, now)
+
+    async def said(self, conversation: Conversation, text: str) -> None:
+        """The user said `text` in `conversation` as a turn: where it says they are about to be
+        busy (「关键词延时搭话」), plan a reach-out for `KEYWORD_DELAY` after now, one waiting at
+        a time for the conversation. Nothing while reach-outs are off."""
+        if not self._config.reach_outs.enabled:
+            return
+        if conversation.character_id not in self._characters:
+            return
+        keyword = next((word for word in KEYWORDS if word in text), None)
+        if keyword is None:
+            return
+        now = self._clock()
+        await self._db.write(
+            _plan_keyword, conversation.id, keyword, text.strip()[:80],
+            now.astimezone(UTC).isoformat(),
+            (now + KEYWORD_DELAY).astimezone(UTC).isoformat(),
+        )
+
+    async def _keyword_due(
+        self, current: Mapping[str, CurrentConversation], now: datetime
+    ) -> None:
+        """Reach out where the user said they are off to be busy and it is due: at night put
+        off to the morning, over the day's count put off to the next one; one going wrong
+        keeps none of the others from it."""
+        tasks = await self._db.read(_due_keywords, now.astimezone(UTC).isoformat())
+        for task in tasks:
+            try:
+                await self._keyword_reach_out(task, current.get(task.conversation_id), now)
+            except Exception:
+                log.exception(
+                    "the keyword reach-out in conversation %s failed", task.conversation_id
+                )
+
+    async def _keyword_reach_out(
+        self, task: _KeywordTask, current: CurrentConversation | None, now: datetime
+    ) -> None:
+        """Reach out about what the user said, once its time came; or put it off; drop it
+        where it can no longer happen."""
+        if current is None or current.ended or not current.has_turns:
+            await self._db.write(_drop_keyword, task.id)
+            return
+        conversation = current.conversation
+        if conversation.character_id not in self._characters:
+            await self._db.write(_drop_keyword, task.id)
+            return
+        standing = await self._db.read(self._standing, conversation, self._affinities.on)
+        if (
+            (standing.limits is not None and standing.limits.turns_per_hour == 0)
+            or not standing.switched_on or _tier(standing.status) is None
+        ):
+            await self._db.write(_drop_keyword, task.id)
+            return
+        zone = ZoneInfo(effective_timezone(standing.profile, None))
+        if _at_night(now, zone):
+            morning = _morning_after(now, zone) + MORNING * self._draw()
+            await self._db.write(_set_keyword_due, task.id, morning.astimezone(UTC).isoformat())
+            return
+        today = now.astimezone(zone).date()
+        began = datetime.combine(today, time(), zone)
+        reached_out = await self._db.read(read_reached_out_since, conversation.user_id, began)
+        if reached_out >= self._config.reach_outs.per_day:
+            tomorrow = datetime.combine(today + timedelta(days=1), NIGHT[1], zone)
+            due = tomorrow + MORNING * self._draw()
+            await self._db.write(_set_keyword_due, task.id, due.astimezone(UTC).isoformat())
+            return
+        if self._talking(conversation.id):
+            return
+        recording = self._activity.begin(
+            "reach_out", conversation.user_id, conversation.character_id,
+            own_llm=False, exempt=False,
+        )
+        lease = self._config.lease()
+        try:
+            with recording.current():
+                said = await self._engine.reach_out(
+                    conversation, lease.keys.chat_llm, lease.keys.read_aloud_model,
+                    hint=_keyword_hint(task),
+                )
+        except Exception as e:
+            # Not logged with what was raised: a service's error may repeat what it was asked.
+            log.warning("reaching out in conversation %s failed: %s", conversation.id,
+                        type(e).__name__)
+            await recording.finish("failed")
+            await self._db.write(_drop_keyword, task.id)
+            return
+        finally:
+            lease.release()
+        assert current.last_contact is not None
+        try:
+            reach_out = await self._store.add_reach_out(
+                conversation.id, said, current.last_contact, self._in_call(conversation.id)
+            )
+        except ReachOutRefused:
+            await recording.finish("rejected")
+            await self._db.write(_drop_keyword, task.id)
+            return
+        await recording.finish("success")
+        await self._store.reach_out_recorded_as(reach_out.id, recording.row_id)
+        await self._db.write(_drop_keyword, task.id)
 
     async def switch_of(self, user_id: str) -> bool | None:
         """Whether the user has their own switch on, as it is by default; None where the
@@ -441,3 +574,52 @@ def _morning_after(at: datetime, zone: ZoneInfo) -> datetime:
     local = at.astimezone(zone)
     day = local.date() if local.time() < NIGHT[1] else local.date() + timedelta(days=1)
     return datetime.combine(day, NIGHT[1], zone)
+
+
+def _plan_keyword(
+    db: sqlite3.Connection, conversation_id: str, keyword: str, said: str,
+    said_at: str, due_at: str,
+) -> None:
+    """Plan her reach-out about what the user said, due at `due_at`; one waiting at a time
+    for the conversation."""
+    waiting = db.execute(
+        "SELECT 1 FROM reach_out_keywords WHERE conversation_id = ?", (conversation_id,)
+    ).fetchone()
+    if waiting is not None:
+        return
+    db.execute(
+        "INSERT INTO reach_out_keywords (conversation_id, keyword, said, said_at, due_at)"
+        " VALUES (?, ?, ?, ?, ?)",
+        (conversation_id, keyword, said, said_at, due_at),
+    )
+
+
+def _due_keywords(db: sqlite3.Connection, now: str) -> list[_KeywordTask]:
+    return [
+        _KeywordTask(
+            id, conversation_id, keyword, said,
+            datetime.fromisoformat(said_at), datetime.fromisoformat(due_at),
+        )
+        for id, conversation_id, keyword, said, said_at, due_at in db.execute(
+            "SELECT id, conversation_id, keyword, said, said_at, due_at FROM reach_out_keywords"
+            " WHERE due_at <= ? ORDER BY due_at, id",
+            (now,),
+        )
+    ]
+
+
+def _set_keyword_due(db: sqlite3.Connection, task_id: int, due_at: str) -> None:
+    db.execute("UPDATE reach_out_keywords SET due_at = ? WHERE id = ?", (due_at, task_id))
+
+
+def _drop_keyword(db: sqlite3.Connection, task_id: int) -> None:
+    db.execute("DELETE FROM reach_out_keywords WHERE id = ?", (task_id,))
+
+
+def _keyword_hint(task: _KeywordTask) -> str:
+    """What she is told of what the user said, for the keyword-triggered reach-out."""
+    said = task.said if len(task.said) <= 60 else task.said[:60] + "…"
+    return (
+        f"制作人刚才说过「{said}」，像是要去忙一会儿。现在过了一阵，可以自然地关心一句"
+        "（比如问问忙完了没有、累不累）——不用说得太正式，也别重复他的原话。"
+    )

@@ -414,7 +414,8 @@ class Memories:
         return [candidates[i] for i, score in best if score >= min_relevance][:MAX_FOUND]
 
     async def for_reaching_out(
-        self, conversation: Conversation, timezone: str, last_turn: str | None
+        self, conversation: Conversation, timezone: str, last_turn: str | None,
+        posting: bool = False,
     ) -> str | None:
         """The prompt section carrying the memories she reaches out with in `conversation`,
         whose user is in `timezone` (GLOSSARY.md「搭话」): of those the user told her herself
@@ -446,7 +447,8 @@ class Memories:
         recalled = [*found, *(m for m in reversed(latest) if m.id not in ids)]
         character = self._characters[character_id]
         return (
-            _memories_prompt(recalled, character, timezone, _REACHING_OUT) if recalled else None
+            _memories_prompt(recalled, character, timezone, _POSTING if posting else _REACHING_OUT)
+            if recalled else None
         )
 
     async def _nearest(
@@ -979,6 +981,10 @@ _FOUND = (
 _REACHING_OUT = (
     "下面是制作人以前对你说过的事：先是和你们上次聊的可能有关的，再是制作人这两周的近况。"
     "挑一两件自然地提起，不要逐条复述。"
+)
+_POSTING = (
+    "下面是制作人以前对你说过的事：先是和你们最近聊的可能有关的，再是制作人这两周的近况。"
+    "写动态时只能隐约呼应，不要逐条复述，也不要说破是制作人私下说的。"
 )
 
 

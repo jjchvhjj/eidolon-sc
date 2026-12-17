@@ -582,6 +582,19 @@ class Moments:
             raise MomentsOff
         await self._db.write(_switch, user_id, on)
 
+    async def tier_up(self, user_id: str, character_id: str) -> None:
+        """Her affinity with the character rose to another tier (「升档」): plan her one moment
+        to say how she feels about it, due now and in addition to the day's drawn moments,
+        unless moments are off or one such is waiting already. Nothing where the user has
+        their own switch off — `_still` sees to that when its time comes."""
+        if not self._on or character_id not in self._characters:
+            return
+        now = self._clock()
+        await self._db.write(
+            _plan_tier_up, user_id, character_id,
+            tokyo_date(now).isoformat(), now.astimezone(UTC).isoformat(),
+        )
+
     async def timeline(self, user_id: str) -> list[Moment]:
         """The user's moments that have shown within `KEPT`, the latest first, of the
         characters there are, as are the likes and comments on them, the user counted as
@@ -884,7 +897,8 @@ class Moments:
         )
         return (
             standing.active and standing.tiers.get(plan.character_id) is not None
-            and posted < self._config.moments.per_day
+            # A tier-up moment (「升档」) is hers by right, in addition to the day's drawn ones.
+            and (plan.kind == "tier_up" or posted < self._config.moments.per_day)
         )
 
     async def _reply(self, due: _DueReply) -> None:
@@ -1070,6 +1084,7 @@ class Moments:
             [f"{each.job.name}：{each.job.note}" for each in jobs],
             circle,
             compositions,
+            tier_up=plan.kind == "tier_up",
         )
 
     def _circle(self, character: Character, day: date, birthday: bool) -> list[Member]:
@@ -1369,6 +1384,24 @@ def _due(db: sqlite3.Connection, now: str) -> list[_Plan]:
 
 def _put_off(db: sqlite3.Connection, plan_id: int, due_at: str) -> None:
     db.execute("UPDATE moment_plans SET due_at = ? WHERE id = ?", (due_at, plan_id))
+
+
+def _plan_tier_up(
+    db: sqlite3.Connection, user_id: str, character_id: str, day: str, due_at: str
+) -> None:
+    """Plan her tier-up moment due at `due_at`, unless one is waiting already."""
+    waiting = db.execute(
+        "SELECT 1 FROM moment_plans WHERE user_id = ? AND character_id = ?"
+        " AND kind = 'tier_up'",
+        (user_id, character_id),
+    ).fetchone()
+    if waiting is not None:
+        return
+    db.execute(
+        "INSERT INTO moment_plans (user_id, character_id, day, due_at, kind, birthday)"
+        " VALUES (?, ?, ?, ?, 'tier_up', 0)",
+        (user_id, character_id, day, due_at),
+    )
 
 
 def _drop_plan(db: sqlite3.Connection, plan_id: int) -> None:

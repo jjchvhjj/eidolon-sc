@@ -18,7 +18,7 @@ import { PROVIDER_LABELS, type Provider } from "@/lib/signIn";
 
 /** The first level's groups, top to bottom, with a separator between each two. */
 const SETTINGS_GROUPS = [
-  ["profile", "memories", "her-view", "daily-life", "stats"],
+  ["profile", "memories", "her-view", "daily-life", "romance", "stats"],
   ["call", "reach-outs", "moments", "appearance", "own-keys"],
   ["sign-in", "data-package"],
   ["about"],

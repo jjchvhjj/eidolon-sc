@@ -41,6 +41,8 @@ from eidolon.characters import Character, load_characters
 from eidolon.cycles import Cycles
 from eidolon.daily_life import DailyLife
 from eidolon.diaries import Diaries
+from eidolon.judge_health import JudgeHealth
+from eidolon.romance import Romance
 from eidolon.day_plan import DayPlans
 from eidolon.gift_catalog import Gift, check_liked_gifts, gifts_path, load_gift_catalog
 from eidolon.gifts import Gifts
@@ -138,6 +140,8 @@ class Backend:
     activity: ActivityLog
     """Every turn's activity record, and every service call's, for the dashboard."""
     config: LiveConfig
+    judge_health: JudgeHealth
+    """How the judge model last answered and last failed, for the admin console."""
     prices: Prices
     """The prices the dashboard estimates the deployer's costs at."""
     announcements: Announcements
@@ -172,6 +176,8 @@ class Backend:
     """The user's switches for the daily-life features (「过日子」)."""
     diaries: Diaries
     """Her diary (「她的日记」), one entry a day for each character."""
+    romance: Romance
+    """The user's own switch for romance mode (「恋爱模式」), for each character."""
     world: World | None = None
     """The world setting; None without its data file."""
     corpus: StoryCorpus | None = None
@@ -307,10 +313,12 @@ def build(
             transport=image_transport, timeout=GENERATION_TIMEOUT, trust_env=False
         )
         closers.append(image_client.aclose)
+    judge_health = JudgeHealth(database, clock)
     config = LiveConfig(
         settings, clients or ProviderClients(routes), clock, db=database, activity=activity,
         speech=speech, routes=routes, image_client=image_client,
         qweather_transport=qweather_transport,
+        judge_health=judge_health,
         **({"reach": reach} if reach is not None else {}),
     )
     closers.append(config.aclose)
@@ -430,6 +438,7 @@ def build(
     daily_life = DailyLife(database)
     diaries = Diaries(database, characters, store, clock)
     day_plans = DayPlans(database, characters, daily_life, clock, config.lease)
+    romance = Romance(database)
     her_now = HerNow(
         characters, world, schedules, cycles, affinities,
         RecentMoments(database, clock, lambda: config.moments.enabled),
@@ -441,6 +450,7 @@ def build(
         lambda: config.history_turns, world, affinities, config.affinity_judge(), photos,
         happenings, HerWeather(weathers, config.qweather), her_now,
         day_plans=day_plans,
+        romance=romance,
     )
     own_keys = OwnKeys(
         own_llm_service, config, activity, speech, exempting=lambda: config.exempting_keys,
@@ -465,6 +475,7 @@ def build(
         database, characters, config, affinities, activity, memories, her_now, clock,
         random or secure_random, weathers, schedules, photos, world, places,
     )
+    engine.on_tier_up(moments.tier_up)
     config.on_change(gifts.notice)
     return Backend(
         settings=settings,
@@ -487,6 +498,7 @@ def build(
         identity_providers=identity_providers,
         activity=activity,
         config=config,
+        judge_health=judge_health,
         prices=prices,
         announcements=announcements,
         sponsor=sponsor,
@@ -504,6 +516,7 @@ def build(
         her_now=her_now,
         daily_life=daily_life,
         diaries=diaries,
+        romance=romance,
         world=world,
         corpus=corpus,
         vision=vision,

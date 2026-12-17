@@ -131,6 +131,7 @@ from eidolon.judge import (
     try_judge_model,
     warn_if_uncalibrated,
 )
+from eidolon.judge_health import JudgeHealth, RecordedJudge
 from eidolon.llm import ChatLLM, ChatModels, LLMError
 from eidolon.llm.providers import check_chat_llm, check_chat_models
 from eidolon.own_keys import DeployerKeys, DeployerLease, KeyCheck, OwnKeyRejected
@@ -635,7 +636,8 @@ class _Judge(_Item):
         if self.c._judge is not None:
             settings = self.c._judge_settings(values)
             await self.c._judge.replace(
-                prepared or self.c._clients.judge_model(settings), settings
+                self.c._recorded_judge(prepared or self.c._clients.judge_model(settings)),
+                settings,
             )
         elif prepared is not None:
             await prepared.aclose()
@@ -1109,6 +1111,7 @@ class LiveConfig:
         image_client: httpx.AsyncClient | None = None,
         gpt_image_client: httpx.AsyncClient | None = None,
         qweather_transport: httpx.AsyncBaseTransport | None = None,
+        judge_health: JudgeHealth | None = None,
     ) -> None:
         """The overrides are kept in the database `db` is on. The chat, memory and judge
         models are made by `clients`, each question to the judge model recorded in
@@ -1131,6 +1134,7 @@ class LiveConfig:
         self._activity = activity
         self._cipher = _cipher(settings.secret_key) if settings.secret_key else None
         self._db = db
+        self._judge_health = judge_health
         self._changing = asyncio.Lock()
         self._listeners: list[Callable[[], Awaitable[None]]] = []
         self._rows = db.prepare(_open)
@@ -1164,8 +1168,14 @@ class LiveConfig:
         self._memory = Swappable(clients.memory_llm(memory), memory)
         self._judge: Swappable[JudgeModel, JudgeSettings] | None = None
         if (judge := self.judge_settings) is not None:
-            self._judge = Swappable(clients.judge_model(judge), judge)
+            self._judge = Swappable(self._recorded_judge(clients.judge_model(judge)), judge)
             warn_if_uncalibrated(judge.model)
+
+    def _recorded_judge(self, client: Any) -> Any:
+        """`client`, noting how each answer went for the admin console's judge health."""
+        if self._judge_health is None:
+            return client
+        return RecordedJudge(client, self._judge_health)
 
     @property
     def keys_editable(self) -> bool:

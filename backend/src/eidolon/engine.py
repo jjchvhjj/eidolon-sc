@@ -125,6 +125,7 @@ from eidolon.clock import Clock
 from eidolon.config import FishAudioModel, ImageSettings
 from eidolon.data_access import Database
 from eidolon.day_plan import DayPlans
+from eidolon.romance import Romance, romance_lines
 from eidolon.gift_catalog import Gift
 from eidolon.happenings import Happenings, Rewarded
 from eidolon.judge import JudgeError
@@ -577,6 +578,7 @@ class ConversationEngine:
         her_weather: HerWeather | None = None,
         her_now: HerNow | None = None,
         day_plans: DayPlans | None = None,
+        romance: Romance | None = None,
     ) -> None:
         """Without `retrieval`, turns carry no story or character facts and find no
         memories. Each turn reads only the conversation's latest turns, as many as
@@ -604,8 +606,10 @@ class ConversationEngine:
         self._her_weather = her_weather
         self._her_now = her_now or HerNow(characters, world, weather=her_weather)
         self._day_plans = day_plans
+        self._romance = romance
         self._ended_listeners: list[Callable[[str, EndsFor], None]] = []
         self._cooled_listeners: list[Callable[[str, str, datetime], None]] = []
+        self._tier_up_listeners: list[Callable[[str, str], Awaitable[None]]] = []
 
     def on_ended(self, listener: Callable[[str, EndsFor], None]) -> None:
         """Have `listener` told the conversation's id, and why, as she ends one, once it is
@@ -616,6 +620,11 @@ class ConversationEngine:
         """Have `listener` told the user, the character and when it ends as a turn begins a
         cooldown, once it is recorded, in the task that took the turn."""
         self._cooled_listeners.append(listener)
+
+    def on_tier_up(self, listener: Callable[[str, str], Awaitable[None]]) -> None:
+        """Have `listener` told the user and the character as her affinity with the character
+        rises to another tier (「升档」), once the turn is recorded, in the task that took it."""
+        self._tier_up_listeners.append(listener)
 
     async def turn(
         self,
@@ -746,6 +755,10 @@ class ConversationEngine:
                     "writing her day plan failed in conversation %s", conversation.id,
                     exc_info=True,
                 )
+        romance = (
+            await self._romance.on(conversation.user_id, conversation.character_id)
+            if self._romance is not None else False
+        )
         cools = await self._cools(conversation, judged)
         if in_call is not None:
             out_of_line_before, hurt_before = in_call.out_of_line, in_call.hurts
@@ -784,6 +797,7 @@ class ConversationEngine:
                     known_weather,
                 ),
                 *([f"今天的安排：{plan}"] if plan else []),
+                *(romance_lines() if romance else []),
                 *_moments_told(known, now, timezone, affinity),
                 *([about_photo] if about_photo else []),
             ],
@@ -892,7 +906,8 @@ class ConversationEngine:
         )
 
     async def reach_out(
-        self, conversation: Conversation, llm: ChatLLM, voiced_by: FishAudioModel | None = None
+        self, conversation: Conversation, llm: ChatLLM, voiced_by: FishAudioModel | None = None,
+        hint: str | None = None,
     ) -> list[Segment]:
         """What she says first in `conversation`, the user not talking to her (GLOSSARY.md
         「搭话」), on `llm`: its segments, as the model wrote them, delivery cues and all, as
@@ -927,6 +942,10 @@ class ConversationEngine:
             conversation, timezone, last_turn_query(messages)
         )
         moments = _moments_told(known, now, timezone, affinity)
+        romance = (
+            await self._romance.on(conversation.user_id, conversation.character_id)
+            if self._romance is not None else False
+        )
         prompt = self._prompt(
             character, world_prompt, producer_prompt(profile),
             chat_history(messages, self._history_turns()), told,
@@ -937,6 +956,8 @@ class ConversationEngine:
                     known_weather,
                 ),
                 *moments,
+                *([hint] if hint else []),
+                *(romance_lines() if romance else []),
             ],
             [
                 *([memories] if memories else []),
@@ -1102,6 +1123,13 @@ class ConversationEngine:
             # turn is taken in after it.
             for cooled in self._cooled_listeners:
                 cooled(conversation.user_id, conversation.character_id, until)
+        change = message.affinity
+        if change is not None and change.up and change.tier_changed:
+            for listener in self._tier_up_listeners:
+                try:
+                    await listener(conversation.user_id, conversation.character_id)
+                except Exception:
+                    log.exception("a tier-up listener failed")
         if photo.id is not None and self._photos is not None:
             await self._photos.recorded(photo.id)
         if self._happenings is not None:
