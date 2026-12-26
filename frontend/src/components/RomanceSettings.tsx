@@ -17,7 +17,8 @@ const t = copy.settings.romance;
 
 /**
  * 设置「恋爱模式」：选一位角色，一个开关；按角色分开算，默认关。
- * 打开后他的提示词多一句「你们是恋人」（聊天和主动搭话都算）。
+ * 打开后她的提示词多两段：你们是恋人，以及在合适的场合可以接受更暧昧的亲近
+ * （聊天和主动搭话都算）。
  */
 export function RomanceSettings() {
   const { characters: configured } = useDirectory();

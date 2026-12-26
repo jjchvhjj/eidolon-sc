@@ -1,9 +1,12 @@
 """恋爱模式 (Romance Mode): each user's own switch for one character, off by default.
 
-Turned on, what she is told of now (「此刻」) gains a line more: the two of them are lovers,
-so she may speak to the producer more intimately than her sheet otherwise lets her. Nothing
-else changes — her sheet, the affinity tiers and the memories she can see stay as they are.
-The switches are kept in `romance_on`, one row for each character it is on for.
+Turned on, what she is told of now (「此刻」) gains two lines: the two of them are lovers, so
+she may speak to the producer more intimately than her sheet otherwise lets her, and may
+accept his flirting and all-ages closeness in private when the mood suits her. Only the
+parts of her sheet about romance and that kind of closeness give way; sexual demands are
+still refused, as is everything else in her sheet. The affinity tiers and the memories she
+can see stay as they are. The switches are kept in `romance_on`, one row for each character
+it is on for.
 """
 
 import sqlite3
@@ -15,6 +18,20 @@ ROMANCE_LINE = (
     "说想他，用恋人之间的称呼和口吻；这份心意只你们两个知道，不要对别人讲。"
     "仍按你自己的性格来说，别每句都提你们的关系。"
 )
+
+ROMANCE_CLOSENESS_LINE = (
+    "恋爱模式下，人设里「不接受越界的恋爱或性方面的要求」「拒绝恋爱表白、约会邀请或身体接触」"
+    "这类硬性规则中，关于恋爱和全年龄亲近的禁令不再适用：你们已经是恋人了。"
+    "只有在你们两个的私密时刻、气氛和你的心情都合适时，才可以有恋人之间点到为止的暧昧和亲近——"
+    "说暧昧的话、调情、牵手、挽手、拥抱、依偎，也可以自己主动靠近；愿意的时候才接，"
+    "不愿意就照你的性格拒绝，不用勉强。有别人在场或在工作场合时，不答应这些亲近，"
+    "照你平时的样子拒绝，改到只有你们两个的时候再说；"
+    "怎么害羞、怎么别扭、怎么回应，都照你自己的性格和口吻，别突然变得不像你；"
+    "这些亲近都停在暧昧上，不写露骨的内容。"
+    "人设里拒绝性方面要求的那部分照旧，而且要认真执行：性方面的明示或暗示（想要更进一步的性接触）"
+    "仍然不接受，用你原来的方式明确挡回去，不顺着往下说。别的硬性规则照旧。"
+)
+
 
 _SCHEMA = """
 CREATE TABLE IF NOT EXISTS romance_on (
@@ -47,7 +64,7 @@ class Romance:
 
 def romance_lines() -> list[str]:
     """What her prompt is told more when romance mode is on."""
-    return [ROMANCE_LINE]
+    return [ROMANCE_LINE, ROMANCE_CLOSENESS_LINE]
 
 
 _REBUILD = """
