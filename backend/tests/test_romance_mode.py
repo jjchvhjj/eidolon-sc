@@ -49,6 +49,7 @@ def test_romance_lines_open_up_closeness_within_her_own_limits():
     assert "恋人" in line
     assert "暧昧" in line
     assert "牵手" in line and "拥抱" in line and "依偎" in line
+    assert "以这一段为准" in line
     assert "你们两个的私密时刻" in line
     assert "愿意的时候才接" in line
     assert "有别人在场或在工作场合" in line
