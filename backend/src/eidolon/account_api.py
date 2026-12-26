@@ -49,6 +49,7 @@ from eidolon.config import (
 from eidolon.identity import PROVIDER_NAMES, IdentityError
 from eidolon.own_keys import NO_PHOTOS, BroughtKeys, OwnKeyRejected, named_services
 from eidolon.price_catalog import describe_offer, describe_provider, describe_thinking
+from eidolon.romance import ADULT_AGE
 from eidolon.moments import MomentsOff
 from eidolon.daily_life import UnknownFeature
 from eidolon.memory import memory_scope
@@ -246,7 +247,8 @@ class DailyLifeSwitch(BaseModel):
 
 
 class RomanceSwitch(BaseModel):
-    """The user's own switch for romance mode (「恋爱模式」) with one character."""
+    """The user's own switch for romance mode (「恋爱模式」) or adult interaction with one
+    character."""
 
     on: StrictBool
 
@@ -434,9 +436,18 @@ def add_account_routes(app: FastAPI, backend: Backend) -> None:
 
     @app.get("/api/romance")
     async def get_romance(user_id: UserId) -> dict:
-        """The characters romance mode (「恋爱模式」) is on for in the worldline in effect."""
+        """The characters romance mode (「恋爱模式」) and adult interaction are on for in the
+        worldline in effect, and which adult characters may have adult interaction."""
         scope = memory_scope(user_id, await backend.worldlines.current(user_id))
-        return {"on": await backend.romance.on_for(scope)}
+        return {
+            "on": await backend.romance.on_for(scope),
+            "adult": await backend.romance.adult_on_for(scope),
+            "adult_allowed": [
+                character.id
+                for character in backend.characters.values()
+                if character.age >= ADULT_AGE
+            ],
+        }
 
     @app.put("/api/romance/{character_id}", status_code=204)
     async def switch_romance(character_id: str, body: RomanceSwitch, user_id: UserId) -> None:
@@ -445,6 +456,21 @@ def add_account_routes(app: FastAPI, backend: Backend) -> None:
             raise HTTPException(404, "角色不存在")
         scope = memory_scope(user_id, await backend.worldlines.current(user_id))
         await backend.romance.switch(scope, character_id, body.on)
+
+    @app.put("/api/romance/{character_id}/adult", status_code=204)
+    async def switch_romance_adult(
+        character_id: str, body: RomanceSwitch, user_id: UserId
+    ) -> None:
+        """Turn adult interaction on or off for one grown character with romance mode on."""
+        character = backend.characters.get(character_id)
+        if character is None:
+            raise HTTPException(404, "角色不存在")
+        if body.on and character.age < ADULT_AGE:
+            raise HTTPException(403, "这个角色未满 18 岁，不提供成人向互动")
+        scope = memory_scope(user_id, await backend.worldlines.current(user_id))
+        if body.on and not await backend.romance.on(scope, character_id):
+            raise HTTPException(409, "先开启恋爱模式，才能打开成人向互动")
+        await backend.romance.switch_adult(scope, character_id, body.on)
 
     @app.delete("/api/account/sign-in-methods/{provider}", status_code=204)
     async def unlink(provider: str, user_id: UserId) -> None:

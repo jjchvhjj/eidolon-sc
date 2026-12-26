@@ -125,7 +125,7 @@ from eidolon.clock import Clock
 from eidolon.config import FishAudioModel, ImageSettings
 from eidolon.data_access import Database
 from eidolon.day_plan import DayPlans
-from eidolon.romance import Romance, romance_lines
+from eidolon.romance import ADULT_AGE, Romance, romance_lines
 from eidolon.gift_catalog import Gift
 from eidolon.happenings import Happenings, Rewarded
 from eidolon.judge import JudgeError
@@ -370,12 +370,13 @@ async def _judged(
     text: str,
     affinity: bool,
     photo: bool,
+    adult: bool = False,
 ) -> tuple[Judged | None, bool]:
     """Asked about `affinity`, what saying `text` does to her affinity (None if not, or if it
     cannot be told); asked about `photo`, whether it asks her for one (no if not, or if it
-    cannot be told)."""
+    cannot be told); `adult` is what the judge is told of adult interaction being on."""
     try:
-        return await judge.judge(character, history, text, affinity, photo)
+        return await judge.judge(character, history, text, affinity, photo, adult=adult)
     except JudgeError:
         log.warning("judging apart failed; affinity stays as it is, and no photo", exc_info=True)
         return None, False
@@ -672,6 +673,23 @@ class ConversationEngine:
             if photo.id is not None and not photo.handed_in and self._photos is not None:
                 self._photos.dropped(photo.id)
 
+    async def _romance_state(
+        self, conversation: Conversation, character: Character
+    ) -> tuple[bool, bool]:
+        """Whether romance mode is on for this character in this conversation, and whether
+        adult interaction is on too: only ever for a grown character, and never without
+        romance mode."""
+        if self._romance is None:
+            return False, False
+        scope = memory_scope(conversation.user_id, conversation.worldline_id)
+        romance = await self._romance.on(scope, conversation.character_id)
+        adult = (
+            romance
+            and character.age >= ADULT_AGE
+            and await self._romance.adult_on(scope, conversation.character_id)
+        )
+        return romance, adult
+
     async def _reply(
         self,
         conversation: Conversation,
@@ -714,12 +732,16 @@ class ConversationEngine:
         turns = self._history_turns()
         # What all but the chat model read: her reach-outs the user answers her latest words.
         history = [*latest_turns(messages, turns), *_answering(record)]
+        romance, adult = await self._romance_state(conversation, character)
         judging = affinity is not None and not affinity.cooling
         asking_photo = eligibility is not None
         judged_apart = None
         if (judging or asking_photo) and self._retrieval is None and self._affinity_judge:
             judged_apart = asyncio.ensure_future(
-                _judged(self._affinity_judge, character, history, told, judging, asking_photo)
+                _judged(
+                    self._affinity_judge, character, history, told, judging, asking_photo,
+                    adult=adult,
+                )
             )
         try:
             timezone = effective_timezone(profile, device_timezone)
@@ -728,7 +750,7 @@ class ConversationEngine:
             )
             retrieved = (
                 await self._retrieval.retrieve(
-                    character, history, told, memory, judging, asking_photo
+                    character, history, told, memory, judging, asking_photo, adult=adult
                 )
                 if self._retrieval
                 else Retrieved(None)
@@ -755,13 +777,6 @@ class ConversationEngine:
                     "writing her day plan failed in conversation %s", conversation.id,
                     exc_info=True,
                 )
-        romance = (
-            await self._romance.on(
-                memory_scope(conversation.user_id, conversation.worldline_id),
-                conversation.character_id,
-            )
-            if self._romance is not None else False
-        )
         cools = await self._cools(conversation, judged)
         if in_call is not None:
             out_of_line_before, hurt_before = in_call.out_of_line, in_call.hurts
@@ -800,7 +815,7 @@ class ConversationEngine:
                     known_weather,
                 ),
                 *([f"今天的安排：{plan}"] if plan else []),
-                *(romance_lines() if romance else []),
+                *(romance_lines(adult) if romance else []),
                 *_moments_told(known, now, timezone, affinity),
                 *([about_photo] if about_photo else []),
             ],
@@ -945,13 +960,7 @@ class ConversationEngine:
             conversation, timezone, last_turn_query(messages)
         )
         moments = _moments_told(known, now, timezone, affinity)
-        romance = (
-            await self._romance.on(
-                memory_scope(conversation.user_id, conversation.worldline_id),
-                conversation.character_id,
-            )
-            if self._romance is not None else False
-        )
+        romance, adult = await self._romance_state(conversation, character)
         prompt = self._prompt(
             character, world_prompt, producer_prompt(profile),
             chat_history(messages, self._history_turns()), told,
@@ -963,7 +972,7 @@ class ConversationEngine:
                 ),
                 *moments,
                 *([hint] if hint else []),
-                *(romance_lines() if romance else []),
+                *(romance_lines(adult) if romance else []),
             ],
             [
                 *([memories] if memories else []),

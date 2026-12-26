@@ -1767,9 +1767,12 @@ class MeteredJudge:
         text: str,
         affinity: bool = False,
         photo: bool = False,
+        adult: bool = False,
     ) -> "tuple[Need, Judged | None, bool]":
         return await timed(
-            self._log, self._origin, self._judge.judge(character, history, text, affinity, photo)
+            self._log,
+            self._origin,
+            self._judge.judge(character, history, text, affinity, photo, adult=adult),
         )
 
 
@@ -1789,9 +1792,12 @@ class MeteredAffinityJudge:
         text: str,
         affinity: bool = True,
         photo: bool = False,
+        adult: bool = False,
     ) -> "tuple[Judged | None, bool]":
         return await timed(
-            self._log, self._origin, self._judge.judge(character, history, text, affinity, photo)
+            self._log,
+            self._origin,
+            self._judge.judge(character, history, text, affinity, photo, adult=adult),
         )
 
 

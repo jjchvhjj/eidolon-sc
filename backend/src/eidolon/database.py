@@ -59,6 +59,7 @@ USER_DATA = [
     ("moments_off", "user_id = ?"),
     ("daily_life_off", "user_id = ?"),
     ("romance_on", "user_id = ?"),
+    ("romance_adult_on", "user_id = ?"),
     ("worldlines", "user_id = ?"),
     ("worldline_state", "user_id = ?"),
     ("her_diaries", "user_id = ?"),

@@ -549,15 +549,34 @@ export async function switchDailyLife(feature: DailyLifeFeature, on: boolean): P
   );
 }
 
-/** The characters romance mode (「恋爱模式」) is on for. */
-export async function getRomanceMode(): Promise<string[]> {
-  return (await json<{ on: string[] }>(await api("/api/romance"))).on;
+/** The romance switches (「恋爱模式」) for the worldline in effect: whose romance mode is
+ * on, whose adult interaction is on, and which grown characters may have it. */
+export type RomanceState = {
+  on: string[];
+  adult: string[];
+  adult_allowed: string[];
+};
+
+export async function getRomanceMode(): Promise<RomanceState> {
+  return json<RomanceState>(await api("/api/romance"));
 }
 
 /** Turn romance mode (「恋爱模式」) for one character on or off. */
 export async function switchRomanceMode(characterId: string, on: boolean): Promise<void> {
   await expectNoContent(
     await api(`/api/romance/${encodeURIComponent(characterId)}`, {
+      method: "PUT",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({ on }),
+    }),
+  );
+}
+
+/** Turn adult interaction for one character on or off (needs romance mode on, and a grown
+ * character). */
+export async function switchRomanceAdult(characterId: string, on: boolean): Promise<void> {
+  await expectNoContent(
+    await api(`/api/romance/${encodeURIComponent(characterId)}/adult`, {
       method: "PUT",
       headers: { "content-type": "application/json" },
       body: JSON.stringify({ on }),

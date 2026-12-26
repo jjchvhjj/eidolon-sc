@@ -718,8 +718,10 @@ class _RecordedJudge:
         text: str,
         affinity: bool = False,
         photo: bool = False,
+        adult: bool = False,
     ) -> tuple[Need, None, bool]:
-        """Never about affinity nor photos, which the memory eval has nothing to do with."""
+        """Never about affinity, photos or adult interaction, which the memory eval has
+        nothing to do with."""
         try:
             answer = await self._judge.ask(character, history, text)
         except JudgeError as e:
